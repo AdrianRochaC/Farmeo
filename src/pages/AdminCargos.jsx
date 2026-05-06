@@ -429,7 +429,7 @@ const AdminCargos = () => {
       </div>
 
       {/* Modal para crear cargo */}
-      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)}>
+      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} className="modal-xl cargo-modal">
         <div className="modal-header">
           <h2>Crear Nuevo Cargo</h2>
         </div>
@@ -506,7 +506,7 @@ const AdminCargos = () => {
       </Modal>
 
       {/* Modal para editar cargo */}
-      <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)}>
+      <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} className="modal-xl cargo-modal cargo-edit-modal">
         <div className="modal-header">
           <h2>Editar Cargo</h2>
         </div>
@@ -549,7 +549,7 @@ const AdminCargos = () => {
       </Modal>
 
       {/* Modal para detalles del cargo */}
-      <Modal isOpen={detailModalOpen} onClose={() => setDetailModalOpen(false)}>
+      <Modal isOpen={detailModalOpen} onClose={() => setDetailModalOpen(false)} className="modal-xl cargo-modal">
         <div className="modal-header">
           <h2>Detalles del Cargo: {selectedCargo?.nombre}</h2>
         </div>

@@ -604,6 +604,40 @@ const documentUpload = multer({
   limits: { fileSize: 50 * 1024 * 1024 } // 50MB máximo
 });
 
+// Videos + adjunto PDF/Word al crear curso (dos campos)
+const courseCreationUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 500 * 1024 * 1024 },
+  fileFilter: function (req, file, cb) {
+    if (file.fieldname === 'courseAttachment') {
+      const allowed = [
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      ];
+      if (!allowed.includes(file.mimetype)) {
+        return cb(new Error('Adjunto del curso: solo PDF o Word (.pdf, .doc, .docx)'));
+      }
+    }
+    return cb(null, true);
+  }
+}).fields([
+  { name: 'videoFile', maxCount: 1 },
+  { name: 'courseAttachment', maxCount: 1 }
+]);
+
+function courseCreationUploadMiddleware(req, res, next) {
+  courseCreationUpload(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({
+        success: false,
+        message: err.message || 'No se pudieron procesar los archivos del curso'
+      });
+    }
+    next();
+  });
+}
+
 // Servir documentos como archivos estáticos
 app.use('/uploads/documents', express.static(documentsDir));
 
@@ -1898,18 +1932,81 @@ app.get('/api/profile/:id', verifyToken, async (req, res) => {
 
 // server.js (continuación - agregar rutas de cursos y evaluaciones)
 
-// RUTA: Crear curso con evaluación (almacenamiento en Cloudinary para videos MP4)
-app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, res) => {
+// Carpetas de cursos (listar / crear)
+app.get('/api/course-folders', verifyToken, async (req, res) => {
+  try {
+    const connection = await createConnection();
+    const [rows] = await connection.execute(
+      'SELECT id, nombre, sort_order FROM course_folders ORDER BY sort_order ASC, nombre ASC'
+    );
+    await connection.end();
+    res.json({ success: true, folders: rows });
+  } catch (error) {
+    console.error('GET /api/course-folders:', error);
+    res.status(500).json({ success: false, message: 'Error al listar carpetas' });
+  }
+});
+
+app.post('/api/course-folders', verifyToken, async (req, res) => {
+  try {
+    const nombre = req.body.nombre != null ? String(req.body.nombre).trim() : '';
+    if (!nombre) {
+      return res.status(400).json({ success: false, message: 'Nombre de carpeta requerido' });
+    }
+
+    const connection = await createConnection();
+    const [userRows] = await connection.execute(
+      'SELECT rol_detallado, rol FROM usuarios WHERE id = ?',
+      [req.user.id]
+    );
+    const r = userRows[0];
+    const puedeCrear = r && (
+      r.rol_detallado === 'SuperAdmin' || r.rol === 'SuperAdmin' ||
+      r.rol_detallado === 'Admin' || r.rol_detallado === 'Administrador' ||
+      r.rol === 'Admin' || r.rol === 'Administrador'
+    );
+    if (!puedeCrear) {
+      await connection.end();
+      return res.status(403).json({ success: false, message: 'Sin permiso para crear carpetas' });
+    }
+
+    const [result] = await connection.execute(
+      'INSERT INTO course_folders (nombre, sort_order) VALUES (?, 0)',
+      [nombre]
+    );
+    await connection.end();
+    res.status(201).json({
+      success: true,
+      folder: { id: result.insertId, nombre, sort_order: 0 }
+    });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ success: false, message: 'Ya existe una carpeta con ese nombre' });
+    }
+    console.error('POST /api/course-folders:', error);
+    res.status(500).json({ success: false, message: 'Error al crear carpeta' });
+  }
+});
+
+// RUTA: Crear curso con evaluación (almacenamiento en Cloudinary para videos MP4) + adjunto PDF/Word + carpeta
+app.post('/api/courses', verifyToken, courseCreationUploadMiddleware, async (req, res) => {
   try {
     // CAMBIO: Ahora recibimos cargoIds (array) en lugar de cargoId (único)
-    const { title, description, videoUrl, cargoIds, attempts = 1, timeLimit = 30 } = req.body;
+    const { title, description, videoUrl, cargoIds, attempts = 1, timeLimit = 30, folderId: folderIdRaw } = req.body;
     let finalVideoUrl = videoUrl;
 
+    const videoFile = req.files?.videoFile?.[0];
+    const attachmentFile = req.files?.courseAttachment?.[0];
+
+    let attachmentUrl = null;
+    let attachmentName = null;
+    let attachmentMimetype = null;
+
     // Si se subió un archivo de video MP4, subirlo a Cloudinary (igual que documentos)
-    if (req.file) {
+    if (videoFile) {
       // Verificar si es un video MP4
-      if (req.file.mimetype === 'video/mp4' || req.file.originalname.toLowerCase().endsWith('.mp4')) {
-        const fileSizeMB = req.file.size / (1024 * 1024);
+      if (videoFile.mimetype === 'video/mp4' || videoFile.originalname.toLowerCase().endsWith('.mp4')) {
+        const fileSizeMB = videoFile.size / (1024 * 1024);
         const maxSizeMB = 100; // Límite del plan gratuito de Cloudinary
 
         console.log('☁️ Subiendo video MP4 a Cloudinary...');
@@ -1927,9 +2024,9 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
         // Subir a Cloudinary (igual que documentos)
         try {
           const cloudinaryResult = await uploadDocumentToCloudinary(
-            req.file.buffer,
-            req.file.originalname,
-            req.file.mimetype
+            videoFile.buffer,
+            videoFile.originalname,
+            videoFile.mimetype
           );
           finalVideoUrl = cloudinaryResult.url;
           console.log('✅ Video MP4 subido exitosamente a Cloudinary');
@@ -1954,11 +2051,38 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
         if (!fs.existsSync(videosDir)) {
           fs.mkdirSync(videosDir, { recursive: true });
         }
-        const filename = Date.now() + '-' + req.file.fieldname + path.extname(req.file.originalname);
+        const filename = Date.now() + '-' + videoFile.fieldname + path.extname(videoFile.originalname);
         const filepath = path.join(videosDir, filename);
-        fs.writeFileSync(filepath, req.file.buffer);
+        fs.writeFileSync(filepath, videoFile.buffer);
         finalVideoUrl = `/uploads/videos/${filename}`;
         console.log('✅ Video guardado localmente:', finalVideoUrl);
+      }
+    }
+
+    if (attachmentFile) {
+      const attMaxMB = 25;
+      const attSizeMB = attachmentFile.size / (1024 * 1024);
+      if (attSizeMB > attMaxMB) {
+        return res.status(400).json({
+          success: false,
+          message: `El documento adjunto no puede superar ${attMaxMB} MB`
+        });
+      }
+      try {
+        const cr = await uploadDocumentToCloudinary(
+          attachmentFile.buffer,
+          attachmentFile.originalname,
+          attachmentFile.mimetype
+        );
+        attachmentUrl = cr.url;
+        attachmentName = attachmentFile.originalname;
+        attachmentMimetype = attachmentFile.mimetype;
+      } catch (attErr) {
+        console.error('❌ Error subiendo adjunto del curso:', attErr);
+        return res.status(500).json({
+          success: false,
+          message: 'Error al subir el documento adjunto: ' + attErr.message
+        });
       }
     }
 
@@ -1983,6 +2107,19 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
       });
     }
 
+    let folderId = null;
+    if (folderIdRaw !== undefined && folderIdRaw !== null && String(folderIdRaw).trim() !== '') {
+      const n = parseInt(folderIdRaw, 10);
+      if (Number.isFinite(n) && n > 0) folderId = n;
+    }
+    if (folderId) {
+      const [fk] = await connection.execute('SELECT id FROM course_folders WHERE id = ?', [folderId]);
+      if (fk.length === 0) {
+        await connection.end();
+        return res.status(400).json({ success: false, message: 'La carpeta seleccionada no existe' });
+      }
+    }
+
     // Verificar si el usuario es SuperAdmin
     const [userRows] = await connection.execute(
       'SELECT rol_detallado, rol FROM usuarios WHERE id = ?',
@@ -1995,8 +2132,9 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
       // SuperAdmin puede crear curso directamente
       // CAMBIO: Ya no guardamos el nombre del cargo en 'role', dejamos NULL o 'Múltiple'
       const [result] = await connection.execute(
-        `INSERT INTO courses (title, description, video_url, role, attempts, time_limit) VALUES (?, ?, ?, ?, ?, ?)`,
-        [title, description, finalVideoUrl, null, attempts, timeLimit]
+        `INSERT INTO courses (title, description, video_url, role, attempts, time_limit, folder_id, attachment_url, attachment_name, attachment_mimetype)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [title, description, finalVideoUrl, null, attempts, timeLimit, folderId, attachmentUrl, attachmentName, attachmentMimetype]
       );
 
       const courseId = result.insertId;
@@ -2045,8 +2183,8 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
         success: true,
         message: 'Curso creado exitosamente',
         courseId,
-        cloudinaryUrl: req.file && finalVideoUrl.includes('cloudinary.com') ? finalVideoUrl : undefined,
-        publicId: req.file && finalVideoUrl.includes('cloudinary.com') ? finalVideoUrl.match(/\/v\d+\/(.+?)(?:\.[^.]+)?$/)?.[1] : undefined
+        cloudinaryUrl: videoFile && finalVideoUrl.includes('cloudinary.com') ? finalVideoUrl : undefined,
+        publicId: videoFile && finalVideoUrl.includes('cloudinary.com') ? finalVideoUrl.match(/\/v\d+\/(.+?)(?:\.[^.]+)?$/)?.[1] : undefined
       });
     } else {
       // Admin debe esperar aprobación - crear solicitud
@@ -2061,7 +2199,11 @@ app.post('/api/courses', verifyToken, upload.single('videoFile'), async (req, re
         cargoIds: idsArr,
         attempts,
         timeLimit,
-        evaluation
+        evaluation,
+        folderId,
+        attachmentUrl,
+        attachmentName,
+        attachmentMimetype
       });
 
       await connection.execute(
@@ -2146,10 +2288,12 @@ app.get('/api/courses', verifyToken, async (req, res) => {
       if (cargoInfo.length > 0) {
         const cargoId = cargoInfo[0].id;
         [courses] = await connection.execute(`
-          SELECT DISTINCT c.*, GROUP_CONCAT(DISTINCT cg.nombre SEPARATOR ', ') as cargos_nombres
+          SELECT DISTINCT c.*, GROUP_CONCAT(DISTINCT cg.nombre SEPARATOR ', ') as cargos_nombres,
+                 MAX(cf.nombre) AS folder_nombre
           FROM courses c
           INNER JOIN course_targets ct ON c.id = ct.course_id
           INNER JOIN cargos cg ON ct.cargo_id = cg.id
+          LEFT JOIN course_folders cf ON c.folder_id = cf.id
           WHERE ct.cargo_id = ?
           GROUP BY c.id
           ORDER BY c.created_at DESC
@@ -2160,10 +2304,12 @@ app.get('/api/courses', verifyToken, async (req, res) => {
     } else {
       // Sin filtro: traer todos los cursos con sus cargos
       [courses] = await connection.execute(`
-        SELECT c.*, GROUP_CONCAT(DISTINCT cg.nombre SEPARATOR ', ') as cargos_nombres
+        SELECT c.*, GROUP_CONCAT(DISTINCT cg.nombre SEPARATOR ', ') as cargos_nombres,
+               MAX(cf.nombre) AS folder_nombre
         FROM courses c
         LEFT JOIN course_targets ct ON c.id = ct.course_id
         LEFT JOIN cargos cg ON ct.cargo_id = cg.id
+        LEFT JOIN course_folders cf ON c.folder_id = cf.id
         GROUP BY c.id
         ORDER BY c.created_at DESC
       `);
@@ -2194,6 +2340,11 @@ app.get('/api/courses', verifyToken, async (req, res) => {
         cargos_nombres: course.cargos_nombres, // Campo adicional para el frontend
         attempts: course.attempts,
         timeLimit: course.time_limit,
+        folderId: course.folder_id != null ? course.folder_id : null,
+        folderName: course.folder_nombre || null,
+        attachmentUrl: course.attachment_url || null,
+        attachmentName: course.attachment_name || null,
+        attachmentMimetype: course.attachment_mimetype || null,
         evaluation
       };
     }));
@@ -2310,7 +2461,7 @@ app.put('/api/courses/:id', verifyToken, async (req, res) => {
   try {
     const { id } = req.params;
     // CAMBIO: Ahora recibimos cargoIds (array) en lugar de cargoId
-    const { title, description, videoUrl, cargoIds, evaluation = [], attempts, timeLimit } = req.body;
+    const { title, description, videoUrl, cargoIds, evaluation = [], attempts, timeLimit, folderId: folderIdBody } = req.body;
 
 
     const connection = await createConnection();
@@ -2335,6 +2486,25 @@ app.put('/api/courses/:id', verifyToken, async (req, res) => {
     const finalAttempts = attempts || current.attempts;
     const finalTimeLimit = timeLimit || current.time_limit;
 
+    let finalFolderId = current.folder_id;
+    if (folderIdBody !== undefined) {
+      if (folderIdBody === null || folderIdBody === '') {
+        finalFolderId = null;
+      } else {
+        const n = parseInt(folderIdBody, 10);
+        if (Number.isFinite(n) && n > 0) {
+          const [fk] = await connection.execute('SELECT id FROM course_folders WHERE id = ?', [n]);
+          if (fk.length === 0) {
+            await connection.end();
+            return res.status(400).json({ success: false, message: 'La carpeta seleccionada no existe' });
+          }
+          finalFolderId = n;
+        } else {
+          finalFolderId = null;
+        }
+      }
+    }
+
     // CAMBIO: Procesar múltiples IDs de cargos
     let idsArr = [];
     if (cargoIds) {
@@ -2351,8 +2521,8 @@ app.put('/api/courses/:id', verifyToken, async (req, res) => {
 
     // Actualizar curso (role lo dejamos en NULL ya que usamos course_targets)
     const [updateResult] = await connection.execute(
-      `UPDATE courses SET title = ?, description = ?, video_url = ?, role = ?, attempts = ?, time_limit = ? WHERE id = ?`,
-      [finalTitle, finalDescription, finalVideoUrl, null, finalAttempts, finalTimeLimit, id]
+      `UPDATE courses SET title = ?, description = ?, video_url = ?, role = ?, attempts = ?, time_limit = ?, folder_id = ? WHERE id = ?`,
+      [finalTitle, finalDescription, finalVideoUrl, null, finalAttempts, finalTimeLimit, finalFolderId, id]
     );
 
     if (updateResult.affectedRows === 0) {
@@ -4570,15 +4740,21 @@ app.post('/api/aprobaciones/:id/aprobar', verifyToken, verifySuperAdmin, async (
           const cursoData = JSON.parse(datosMatch[1]);
 
           // CAMBIO: Insertar curso sin rol específico (usamos course_targets)
+          const folderIns = cursoData.folderId != null && cursoData.folderId > 0 ? cursoData.folderId : null;
           const [result] = await connection.execute(
-            `INSERT INTO courses (title, description, video_url, role, attempts, time_limit) VALUES (?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO courses (title, description, video_url, role, attempts, time_limit, folder_id, attachment_url, attachment_name, attachment_mimetype)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               cursoData.title,
               cursoData.description,
               cursoData.videoUrl,
               null, // Ya no usamos el campo role
               cursoData.attempts || 1,
-              cursoData.timeLimit || 30
+              cursoData.timeLimit || 30,
+              folderIns,
+              cursoData.attachmentUrl || null,
+              cursoData.attachmentName || null,
+              cursoData.attachmentMimetype || null
             ]
           );
           const courseId = result.insertId;

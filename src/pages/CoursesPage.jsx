@@ -2,14 +2,14 @@ import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import "./CoursesPage.css";
 import { BACKEND_URL } from '../utils/api';
-import { Search, BookOpen, Clock, RotateCcw, Play } from "lucide-react";
+import { Search, BookOpen, Clock, RotateCcw, Play, ChevronDown, ChevronRight, FileText } from "lucide-react";
 
 const CoursesPage = () => {
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(6);
+  /** carpetas expandidas por defecto; false = colapsada */
+  const [expandedFolders, setExpandedFolders] = useState({});
 
   const navigate = useNavigate();
 
@@ -64,29 +64,53 @@ const CoursesPage = () => {
     }
   };
 
-  // Lógica de filtrado y paginación
+  // Lógica de filtrado y paginación (ordenados por carpeta)
   const filteredCourses = useMemo(() => {
-    return courses.filter(course =>
+    return courses.filter((course) =>
       course.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      course.description.toLowerCase().includes(searchTerm.toLowerCase())
+      course.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (course.folderName && course.folderName.toLowerCase().includes(searchTerm.toLowerCase()))
     );
   }, [courses, searchTerm]);
 
-  const totalPages = Math.ceil(filteredCourses.length / itemsPerPage);
-  const currentCourses = useMemo(() => {
-    const startIndex = (currentPage - 1) * itemsPerPage;
-    return filteredCourses.slice(startIndex, startIndex + itemsPerPage);
-  }, [filteredCourses, currentPage, itemsPerPage]);
+  const sortedFiltered = useMemo(() => {
+    return [...filteredCourses].sort((a, b) => {
+      const fa = (a.folderName || "Sin carpeta").toLowerCase();
+      const fb = (b.folderName || "Sin carpeta").toLowerCase();
+      if (fa !== fb) return fa.localeCompare(fb);
+      return (a.title || "").localeCompare(b.title || "");
+    });
+  }, [filteredCourses]);
 
-  const paginate = (pageNumber) => setCurrentPage(pageNumber);
+  const groupedByFolder = useMemo(() => {
+    const order = [];
+    const byKey = new Map();
+    for (const course of sortedFiltered) {
+      const folderLabel = course.folderName || "Sin carpeta";
+      const folderKey =
+        course.folderId != null && course.folderId !== undefined
+          ? `f-${course.folderId}`
+          : "sin-carpeta";
+      if (!byKey.has(folderKey)) {
+        byKey.set(folderKey, { folderKey, folderLabel, courses: [] });
+        order.push(folderKey);
+      }
+      byKey.get(folderKey).courses.push(course);
+    }
+    return order.map((k) => byKey.get(k));
+  }, [sortedFiltered]);
 
-  // Función para asegurar que la URL esté en formato embed
-  const ensureEmbedUrl = (url) => {
-    if (!url) return null;
-    if (url.includes("youtube.com/embed/")) return url;
-    const match = url.match(/(?:youtu\.be\/|youtube\.com\/watch\?v=)([^&]+)/);
-    return match ? `https://www.youtube.com/embed/${match[1]}` : url;
+  const isFolderExpanded = (folderKey) => expandedFolders[folderKey] !== false;
+
+  const toggleFolder = (folderKey) => {
+    setExpandedFolders((prev) => {
+      const open = prev[folderKey] !== false;
+      return { ...prev, [folderKey]: !open };
+    });
   };
+
+  const attachmentUrl = (course) => course.attachmentUrl || course.attachment_url;
+  const attachmentName = (course) => course.attachmentName || course.attachment_name;
 
   return (
     <div className="courses-body">
@@ -101,26 +125,12 @@ const CoursesPage = () => {
             <Search className="search-icon" size={20} />
             <input
               type="text"
-              placeholder="Buscar por título o descripción..."
+              placeholder="Buscar por título, descripción o carpeta..."
               value={searchTerm}
               onChange={(e) => {
                 setSearchTerm(e.target.value);
-                setCurrentPage(1);
               }}
             />
-          </div>
-
-          <div className="view-settings">
-            <label>Mostrar:</label>
-            <select value={itemsPerPage} onChange={(e) => {
-              setItemsPerPage(parseInt(e.target.value));
-              setCurrentPage(1);
-            }}>
-              <option value={3}>3 por página</option>
-              <option value={6}>6 por página</option>
-              <option value={9}>9 por página</option>
-              <option value={12}>12 por página</option>
-            </select>
           </div>
         </div>
 
@@ -131,91 +141,96 @@ const CoursesPage = () => {
           </div>
         ) : (
           <>
-            <div className="courses-container">
-              {currentCourses.length === 0 ? (
-                <div className="no-courses-found">
-                  <BookOpen size={48} opacity={0.5} />
-                  <p>No se encontraron cursos que coincidan con tu búsqueda.</p>
-                  {searchTerm && (
-                    <button onClick={() => setSearchTerm("")} className="btn-clear">Limpiar búsqueda</button>
-                  )}
-                </div>
-              ) : (
-                currentCourses.map((course) => (
-                  <div key={course.id} className="course-card compact-card">
-                    <div className="course-card-image">
-                      {(() => {
-                        const videoUrl = course.videoUrl || course.video_url;
-                        if (!videoUrl || videoUrl.trim() === "") {
-                          return (
-                            <div className="no-video-thumb">
-                              <BookOpen size={40} />
-                              <span>Sin video</span>
-                            </div>
-                          );
-                        }
-
-                        if (videoUrl.includes('youtube.com/') || videoUrl.includes('youtu.be/')) {
-                          const videoId = videoUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/))([^?&]+)/)?.[1];
-                          return videoId ? (
-                            <img src={`https://img.youtube.com/vi/${videoId}/mqdefault.jpg`} alt={course.title} />
-                          ) : (
-                            <div className="video-placeholder"><Play size={30} /></div>
-                          );
-                        }
-
-                        return <div className="video-placeholder"><Play size={30} /></div>;
-                      })()}
-                      <div className="play-overlay"><Play size={40} fill="white" /></div>
-                    </div>
-
-                    <div className="course-card-content">
-                      <h3>{course.title}</h3>
-                      <p className="description-short">{course.description}</p>
-
-                      <div className="course-metadata">
-                        <span title="Tiempo límite"><Clock size={16} /> {course.timeLimit || course.time_limit} min</span>
-                        <span title="Intentos permitidos"><RotateCcw size={16} /> {course.attempts} intentos</span>
-                      </div>
-
-                      <button className="btn-view-course" onClick={() => navigate(`/detail/${course.id}`)}>
-                        Ver curso
+            {groupedByFolder.length === 0 ? (
+              <div className="no-courses-found">
+                <BookOpen size={48} opacity={0.5} />
+                <p>No se encontraron cursos que coincidan con tu búsqueda.</p>
+                {searchTerm && (
+                  <button type="button" onClick={() => setSearchTerm("")} className="btn-clear">Limpiar búsqueda</button>
+                )}
+              </div>
+            ) : (
+              <div className="courses-folders-root">
+                {groupedByFolder.map((group) => {
+                  const open = isFolderExpanded(group.folderKey);
+                  return (
+                    <section key={group.folderKey} className="courses-folder-section">
+                      <button
+                        type="button"
+                        className="courses-folder-toggle"
+                        onClick={() => toggleFolder(group.folderKey)}
+                        aria-expanded={open}
+                      >
+                        <span className="courses-folder-toggle-icon">
+                          {open ? <ChevronDown size={22} /> : <ChevronRight size={22} />}
+                        </span>
+                        <span className="courses-folder-toggle-title">{group.folderLabel}</span>
+                        <span className="courses-folder-toggle-count">{group.courses.length}</span>
                       </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
 
-            {totalPages > 1 && (
-              <div className="courses-pagination">
-                <button
-                  onClick={() => paginate(currentPage - 1)}
-                  disabled={currentPage === 1}
-                  className="page-nav"
-                >
-                  Anterior
-                </button>
+                      {open && (
+                        <div className="courses-container courses-folder-grid">
+                          {group.courses.map((course) => (
+                            <div key={course.id} className="course-card compact-card">
+                              <div className="course-card-image">
+                                {(() => {
+                                  const videoUrl = course.videoUrl || course.video_url;
+                                  if (!videoUrl || videoUrl.trim() === "") {
+                                    return (
+                                      <div className="no-video-thumb">
+                                        <BookOpen size={40} />
+                                        <span>Sin video</span>
+                                      </div>
+                                    );
+                                  }
 
-                <div className="page-numbers">
-                  {[...Array(totalPages)].map((_, i) => (
-                    <button
-                      key={i + 1}
-                      onClick={() => paginate(i + 1)}
-                      className={currentPage === i + 1 ? "active" : ""}
-                    >
-                      {i + 1}
-                    </button>
-                  ))}
-                </div>
+                                  if (videoUrl.includes("youtube.com/") || videoUrl.includes("youtu.be/")) {
+                                    const videoId = videoUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/))([^?&]+)/)?.[1];
+                                    return videoId ? (
+                                      <img src={`https://img.youtube.com/vi/${videoId}/mqdefault.jpg`} alt={course.title} />
+                                    ) : (
+                                      <div className="video-placeholder"><Play size={30} /></div>
+                                    );
+                                  }
 
-                <button
-                  onClick={() => paginate(currentPage + 1)}
-                  disabled={currentPage === totalPages}
-                  className="page-nav"
-                >
-                  Siguiente
-                </button>
+                                  return <div className="video-placeholder"><Play size={30} /></div>;
+                                })()}
+                                <div className="play-overlay"><Play size={40} fill="white" /></div>
+                              </div>
+
+                              <div className="course-card-content">
+                                <h3>{course.title}</h3>
+                                <p className="description-short">{course.description}</p>
+
+                                <div className="course-metadata">
+                                  <span title="Tiempo límite"><Clock size={16} /> {course.timeLimit || course.time_limit} min</span>
+                                  <span title="Intentos permitidos"><RotateCcw size={16} /> {course.attempts} intentos</span>
+                                </div>
+
+                                {attachmentUrl(course) ? (
+                                  <a
+                                    className="course-doc-link"
+                                    href={attachmentUrl(course)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <FileText size={16} />
+                                    {attachmentName(course) || "Material PDF / Word"}
+                                  </a>
+                                ) : null}
+
+                                <button type="button" className="btn-view-course" onClick={() => navigate(`/detail/${course.id}`)}>
+                                  Ver curso
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
               </div>
             )}
           </>

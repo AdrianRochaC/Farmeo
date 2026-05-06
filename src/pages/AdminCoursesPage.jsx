@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import "./AdminCoursesPage.css";
 import { useNavigate } from "react-router-dom";
-import { BookOpenCheck, ClipboardList, Users2, BarChart3, User, Info } from "lucide-react";
+import { BookOpenCheck, ClipboardList, Users2, BarChart3, User, Info, ChevronDown, ChevronRight } from "lucide-react";
 import { BACKEND_URL } from '../utils/api';
 // Debug removido - versión simple
 
@@ -23,15 +23,18 @@ const AdminCoursesPage = () => {
   const [showModal, setShowModal] = useState(false);
   const [showCourses, setShowCourses] = useState(false); // NUEVO
   const [videoFile, setVideoFile] = useState(null); // Nuevo estado para archivo
-  const [currentPage, setCurrentPage] = useState(1); // NUEVO: para paginación
-  const [itemsPerPage, setItemsPerPage] = useState(6); // NUEVO: elementos por página (6 para grid 3x2 o 2x3)
   const [searchTerm, setSearchTerm] = useState(""); // NUEVO: para filtrar cursos
+  const [expandedAdminFolders, setExpandedAdminFolders] = useState({});
   const [useFile, setUseFile] = useState(false); // Nuevo estado para alternar entre link y archivo
   const [loading, setLoading] = useState(false); // Estado para IA
   const [submitting, setSubmitting] = useState(false); // Estado para submit del formulario
   const [aiStatus, setAiStatus] = useState({}); // Estado para IA
   const [uploadSuccess, setUploadSuccess] = useState(''); // Mensaje de éxito
   const [uploadError, setUploadError] = useState(''); // Mensaje de error
+  const [folders, setFolders] = useState([]);
+  const [selectedFolderId, setSelectedFolderId] = useState("");
+  const [newFolderName, setNewFolderName] = useState("");
+  const [courseAttachment, setCourseAttachment] = useState(null);
 
   const API_URL_INTERNAL_INTERNAL = `${BACKEND_URL}/api`;
   const token = localStorage.getItem("authToken");
@@ -43,7 +46,70 @@ const AdminCoursesPage = () => {
   useEffect(() => {
     fetchCourses();
     fetchCargos();
+    fetchFolders();
   }, []);
+
+  const fetchFolders = async () => {
+    try {
+      const response = await fetch(`${API_URL_INTERNAL}/api/course-folders`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success) setFolders(data.folders || []);
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  };
+
+  const handleCreateFolder = async () => {
+    const nombre = newFolderName.trim();
+    if (!nombre) return;
+    try {
+      const response = await fetch(`${API_URL_INTERNAL}/api/course-folders`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ nombre }),
+      });
+      const data = await response.json();
+      if (data.success && data.folder) {
+        setFolders((prev) => [...prev, data.folder].sort((a, b) => a.nombre.localeCompare(b.nombre)));
+        setSelectedFolderId(String(data.folder.id));
+        setNewFolderName("");
+        setUploadSuccess("Carpeta creada");
+        setTimeout(() => setUploadSuccess(""), 2000);
+      } else {
+        setUploadError(data.message || "No se pudo crear la carpeta");
+        setTimeout(() => setUploadError(""), 5000);
+      }
+    } catch (err) {
+      setUploadError("Error al crear carpeta");
+      setTimeout(() => setUploadError(""), 5000);
+    }
+  };
+
+  const handleAttachmentChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setCourseAttachment(null);
+      return;
+    }
+    const ok =
+      file.type === "application/pdf" ||
+      file.type === "application/msword" ||
+      file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if (!ok) {
+      alert("Solo se permite un archivo PDF o Word (.pdf, .doc, .docx)");
+      e.target.value = "";
+      setCourseAttachment(null);
+      return;
+    }
+    setCourseAttachment(file);
+  };
 
   const fetchCargos = async () => {
     try {
@@ -148,6 +214,12 @@ const AdminCoursesPage = () => {
     }
   };
 
+  const handleToggleSelectAllCargos = () => {
+    const allIds = cargos.map((c) => c.id);
+    const allSelected = allIds.length > 0 && allIds.every((id) => selectedCargoIds.includes(id));
+    setSelectedCargoIds(allSelected ? [] : allIds);
+  };
+
   // Ref para verificar si el componente está montado
   const isMounted = React.useRef(true);
 
@@ -187,8 +259,8 @@ const AdminCoursesPage = () => {
     formData.append("attempts", attempts);
     formData.append("timeLimit", timeLimit);
     formData.append("evaluation", JSON.stringify(questions));
-
-
+    if (selectedFolderId) formData.append("folderId", selectedFolderId);
+    if (!editingCourse && courseAttachment) formData.append("courseAttachment", courseAttachment);
 
     // Manejar video - siempre enviar algo
     if (useFile && videoFile) {
@@ -251,7 +323,8 @@ const AdminCoursesPage = () => {
           cargoIds: selectedCargoIds, // CAMBIO: Enviar array de IDs
           attempts: parseInt(attempts),
           timeLimit: parseInt(timeLimit),
-          evaluation: questions
+          evaluation: questions,
+          folderId: selectedFolderId ? parseInt(selectedFolderId, 10) : null
         });
         headers['Content-Type'] = 'application/json';
       } else {
@@ -321,6 +394,9 @@ const AdminCoursesPage = () => {
     setEditingCourse(null);
     setUploadSuccess('');
     setUploadError('');
+    setSelectedFolderId("");
+    setNewFolderName("");
+    setCourseAttachment(null);
   };
 
   const handleAddQuestion = () => {
@@ -610,6 +686,11 @@ const AdminCoursesPage = () => {
 
     setUploadSuccess('');
     setUploadError('');
+    setSelectedFolderId(
+      course.folderId != null && course.folderId !== undefined ? String(course.folderId) : ""
+    );
+    setNewFolderName("");
+    setCourseAttachment(null);
     setShowModal(true);
   };
 
@@ -656,15 +737,45 @@ const AdminCoursesPage = () => {
   const filteredCourses = courses.filter(course =>
     course.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
     course.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    (course.role && course.role.toLowerCase().includes(searchTerm.toLowerCase()))
+    (course.role && course.role.toLowerCase().includes(searchTerm.toLowerCase())) ||
+    (course.folderName && course.folderName.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
-  const indexOfLastItem = currentPage * itemsPerPage;
-  const indexOfFirstItem = indexOfLastItem - itemsPerPage;
-  const currentCourses = filteredCourses.slice(indexOfFirstItem, indexOfLastItem);
-  const totalPages = Math.ceil(filteredCourses.length / itemsPerPage);
+  const sortedFiltered = useMemo(() => {
+    return [...filteredCourses].sort((a, b) => {
+      const fa = (a.folderName || "Sin carpeta").toLowerCase();
+      const fb = (b.folderName || "Sin carpeta").toLowerCase();
+      if (fa !== fb) return fa.localeCompare(fb);
+      return (a.title || "").localeCompare(b.title || "");
+    });
+  }, [filteredCourses]);
 
-  const paginate = (pageNumber) => setCurrentPage(pageNumber);
+  const groupedAdminFolders = useMemo(() => {
+    const order = [];
+    const byKey = new Map();
+    for (const course of sortedFiltered) {
+      const folderLabel = course.folderName || "Sin carpeta";
+      const folderKey =
+        course.folderId != null && course.folderId !== undefined
+          ? `f-${course.folderId}`
+          : "sin-carpeta";
+      if (!byKey.has(folderKey)) {
+        byKey.set(folderKey, { folderKey, folderLabel, courses: [] });
+        order.push(folderKey);
+      }
+      byKey.get(folderKey).courses.push(course);
+    }
+    return order.map((k) => byKey.get(k));
+  }, [sortedFiltered]);
+
+  const isAdminFolderOpen = (folderKey) => expandedAdminFolders[folderKey] !== false;
+
+  const toggleAdminFolder = (folderKey) => {
+    setExpandedAdminFolders((prev) => {
+      const open = prev[folderKey] !== false;
+      return { ...prev, [folderKey]: !open };
+    });
+  };
 
   return (
     <div className="farmeo-admin-wrapper">
@@ -718,6 +829,19 @@ const AdminCoursesPage = () => {
               Selecciona uno o varios cargos para este curso
             </p>
 
+            <div className="cargo-bulk-actions">
+              <button
+                type="button"
+                className="cargo-bulk-btn"
+                onClick={handleToggleSelectAllCargos}
+                disabled={cargos.length === 0}
+              >
+                {cargos.length > 0 && cargos.every((c) => selectedCargoIds.includes(c.id))
+                  ? "Quitar selección"
+                  : "Seleccionar todo"}
+              </button>
+            </div>
+
             <div className="cargo-selector-grid">
               {cargos.map((cargo) => {
                 const isSelected = selectedCargoIds.includes(cargo.id);
@@ -769,6 +893,97 @@ const AdminCoursesPage = () => {
               required
             />
           </div>
+
+          <div className="form-group">
+            <label>Carpeta</label>
+            <p style={{ fontSize: "0.85rem", color: "rgba(255,255,255,0.6)", marginBottom: 10 }}>
+              Organiza el curso en el listado (opcional).
+            </p>
+            <select
+              value={selectedFolderId}
+              onChange={(e) => setSelectedFolderId(e.target.value)}
+              style={{
+                width: "100%",
+                maxWidth: 420,
+                padding: "10px 12px",
+                borderRadius: 8,
+                background: "#23243a",
+                color: "#fff",
+                border: "1px solid #333",
+                marginBottom: 12,
+              }}
+            >
+              <option value="">Sin carpeta</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.nombre}
+                </option>
+              ))}
+            </select>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="Nombre de carpeta nueva"
+                style={{
+                  flex: 1,
+                  minWidth: 200,
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  background: "#23243a",
+                  color: "#fff",
+                  border: "1px solid #333",
+                }}
+              />
+              <button type="button" className="create-eval-button" style={{ margin: 0 }} onClick={handleCreateFolder}>
+                Crear carpeta
+              </button>
+            </div>
+          </div>
+
+          {!editingCourse && (
+            <div className="form-group">
+              <label>Documento del curso (opcional)</label>
+              <p style={{ fontSize: "0.85rem", color: "rgba(255,255,255,0.6)", marginBottom: 8 }}>
+                Un solo archivo PDF o Word (.pdf, .doc, .docx)
+              </p>
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={handleAttachmentChange}
+                style={{
+                  background: "#23243a",
+                  color: "#fff",
+                  border: "1px solid #333",
+                  borderRadius: 8,
+                  padding: "0.5rem",
+                  maxWidth: "100%",
+                }}
+              />
+              {courseAttachment && (
+                <p style={{ color: "#2962ff", marginTop: 10, fontSize: "0.9rem" }}>
+                  Adjunto: {courseAttachment.name}
+                </p>
+              )}
+            </div>
+          )}
+          {editingCourse &&
+            (() => {
+              const c = courses.find((x) => x.id === editingCourse);
+              const url = c?.attachmentUrl;
+              if (!url) return null;
+              return (
+                <div className="form-group">
+                  <label>Documento publicado</label>
+                  <p style={{ fontSize: "0.95rem", marginTop: 8 }}>
+                    <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#43e97b" }}>
+                      {c?.attachmentName || "Abrir documento"}
+                    </a>
+                  </p>
+                </div>
+              );
+            })()}
 
           {/* Selector para elegir entre link o archivo */}
           <div
@@ -1023,7 +1238,7 @@ const AdminCoursesPage = () => {
             <div className="admin-course-list">
               <h2>Cursos Creados</h2>
 
-              {/* Buscador y Selector de Cantidad */}
+              {/* Buscador */}
               <div className="course-list-controls" style={{
                 display: 'flex',
                 justifyContent: 'center',
@@ -1037,12 +1252,9 @@ const AdminCoursesPage = () => {
                 <div className="course-search-bar" style={{ flex: 1, minWidth: '300px' }}>
                   <input
                     type="text"
-                    placeholder="🔍 Buscar curso por título, descripción o cargo..."
+                    placeholder="🔍 Buscar curso por título, descripción, carpeta o cargo..."
                     value={searchTerm}
-                    onChange={(e) => {
-                      setSearchTerm(e.target.value);
-                      setCurrentPage(1); // Resetear a página 1 al buscar
-                    }}
+                    onChange={(e) => setSearchTerm(e.target.value)}
                     style={{
                       width: '100%',
                       padding: '12px 20px',
@@ -1054,120 +1266,90 @@ const AdminCoursesPage = () => {
                     }}
                   />
                 </div>
-
-                <div className="items-per-page-selector" style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
-                  <label style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', fontWeight: '500' }}>Mostrar:</label>
-                  <select
-                    value={itemsPerPage}
-                    onChange={(e) => {
-                      setItemsPerPage(parseInt(e.target.value));
-                      setCurrentPage(1);
-                    }}
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: '12px',
-                      background: 'var(--bg-card)',
-                      color: 'var(--text-primary)',
-                      border: '1px solid var(--border-primary)',
-                      cursor: 'pointer',
-                      outline: 'none'
-                    }}
-                  >
-                    <option value={3}>3 cursos</option>
-                    <option value={6}>6 cursos</option>
-                    <option value={9}>9 cursos</option>
-                    <option value={12}>12 cursos</option>
-                  </select>
-                </div>
               </div>
 
-              {currentCourses.length > 0 ? (
+              {groupedAdminFolders.length > 0 ? (
                 <>
-                  <div className="admin-courses-grid">
-                    {currentCourses.map((course) => (
-                      <div key={course.id} className="admin-course-card compact">
-                        <div className="card-header">
-                          <h3>{course.title}</h3>
-                          <span className="role-tag">{course.role}</span>
-                        </div>
+                  <div className="admin-courses-folders-root">
+                    {groupedAdminFolders.map((group) => {
+                      const open = isAdminFolderOpen(group.folderKey);
+                      return (
+                        <section key={group.folderKey} className="admin-folder-accordion-section">
+                          <button
+                            type="button"
+                            className="admin-folder-accordion-toggle"
+                            onClick={() => toggleAdminFolder(group.folderKey)}
+                            aria-expanded={open}
+                          >
+                            <span className="admin-folder-accordion-icon">
+                              {open ? <ChevronDown size={22} /> : <ChevronRight size={22} />}
+                            </span>
+                            <span className="admin-folder-accordion-title">{group.folderLabel}</span>
+                            <span className="admin-folder-accordion-count">{group.courses.length}</span>
+                          </button>
 
-                        <div className="card-body">
-                          <p className="course-desc-short">{course.description}</p>
+                          {open && (
+                            <div className="admin-courses-grid admin-folder-accordion-grid">
+                              {group.courses.map((course) => (
+                                <div key={course.id} className="admin-course-card compact">
+                                  <div className="card-header">
+                                    <h3>{course.title}</h3>
+                                    <span className="role-tag" title={course.role}>{course.role}</span>
+                                  </div>
 
-                          <div className="course-meta-small">
-                            <span>⏳ {course.timeLimit || course.time_limit} min</span>
-                            <span>🔁 {course.attempts} intentos</span>
-                          </div>
+                                  <div className="card-body">
+                                    <p className="course-desc-short">{course.description}</p>
 
-                          <div className="video-container-mini">
-                            {(course.videoUrl || course.video_url) && (course.videoUrl || course.video_url).trim() !== '' ? (
-                              (course.videoUrl || course.video_url).includes('youtube.com/embed/') ? (
-                                <iframe
-                                  src={course.videoUrl || course.video_url}
-                                  title={course.title}
-                                  width="100%"
-                                  height="180"
-                                  frameBorder="0"
-                                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                                  allowFullScreen
-                                />
-                              ) : (
-                                <video
-                                  src={(course.videoUrl || course.video_url) && (course.videoUrl || course.video_url).startsWith('http')
-                                    ? (course.videoUrl || course.video_url)
-                                    : `${BACKEND_URL}${course.videoUrl || course.video_url}`}
-                                  controls
-                                  width="100%"
-                                  height="180"
-                                  style={{ background: '#000' }}
-                                >
-                                  Tu navegador no soporta video.
-                                </video>
-                              )
-                            ) : (
-                              <div className="no-video-mini">
-                                <span>⚠️ Sin video</span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
+                                    <div className="course-meta-small">
+                                      <span>⏳ {course.timeLimit || course.time_limit} min</span>
+                                      <span>🔁 {course.attempts} intentos</span>
+                                    </div>
 
-                        <div className="course-actions-mini">
-                          <button onClick={() => handleEditCourse(course)} title="Editar">✏️</button>
-                          <button onClick={() => handleDeleteCourse(course.id)} title="Eliminar">🗑️</button>
-                        </div>
-                      </div>
-                    ))}
+                                    <div className="video-container-mini">
+                                      {(course.videoUrl || course.video_url) && (course.videoUrl || course.video_url).trim() !== '' ? (
+                                        (course.videoUrl || course.video_url).includes('youtube.com/embed/') ? (
+                                          <iframe
+                                            src={course.videoUrl || course.video_url}
+                                            title={course.title}
+                                            width="100%"
+                                            height="180"
+                                            frameBorder="0"
+                                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                            allowFullScreen
+                                          />
+                                        ) : (
+                                          <video
+                                            src={(course.videoUrl || course.video_url) && (course.videoUrl || course.video_url).startsWith('http')
+                                              ? (course.videoUrl || course.video_url)
+                                              : `${BACKEND_URL}${course.videoUrl || course.video_url}`}
+                                            controls
+                                            width="100%"
+                                            height="180"
+                                            style={{ background: '#000' }}
+                                          >
+                                            Tu navegador no soporta video.
+                                          </video>
+                                        )
+                                      ) : (
+                                        <div className="no-video-mini">
+                                          <span>⚠️ Sin video</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="course-actions-mini">
+                                    <button type="button" onClick={() => handleEditCourse(course)} title="Editar">✏️</button>
+                                    <button type="button" onClick={() => handleDeleteCourse(course.id)} title="Eliminar">🗑️</button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
                   </div>
-
-                  {/* Paginación */}
-                  {totalPages > 1 && (
-                    <div className="pagination-controls">
-                      <button
-                        onClick={() => paginate(currentPage - 1)}
-                        disabled={currentPage === 1}
-                      >
-                        Anterior
-                      </button>
-
-                      {[...Array(totalPages)].map((_, i) => (
-                        <button
-                          key={i + 1}
-                          onClick={() => paginate(i + 1)}
-                          className={currentPage === i + 1 ? 'active' : ''}
-                        >
-                          {i + 1}
-                        </button>
-                      ))}
-
-                      <button
-                        onClick={() => paginate(currentPage + 1)}
-                        disabled={currentPage === totalPages}
-                      >
-                        Siguiente
-                      </button>
-                    </div>
-                  )}
                 </>
               ) : (
                 <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)' }}>

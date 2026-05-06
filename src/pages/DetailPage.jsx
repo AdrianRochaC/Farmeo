@@ -224,6 +224,19 @@ const DetailPage = () => {
         <h1>{course.title}</h1>
         <p>{course.description}</p>
 
+        {(course.attachmentUrl || course.attachment_url) && (
+          <div className="detail-attachment-box">
+            <a
+              className="detail-attachment-link"
+              href={course.attachmentUrl || course.attachment_url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Descargar material complementario ({course.attachmentName || course.attachment_name || "PDF / Word"})
+            </a>
+          </div>
+        )}
+
         <div className="detail-video">
           {(() => {
             const videoUrl = course.videoUrl || course.video_url;

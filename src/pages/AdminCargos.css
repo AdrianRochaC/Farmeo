@@ -536,6 +536,20 @@
   width: 100%;
 }
 
+/* Mantener botones visibles en pantallas pequeñas */
+.cargo-modal .farmeo-modal-content {
+  /* el scroll real lo maneja el Modal, esto asegura espacio útil */
+  max-height: 85vh;
+}
+
+.cargo-edit-modal .form-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-card);
+  padding-bottom: 1rem;
+  z-index: 2;
+}
+
 .btn-secondary {
   background: transparent;
   color: var(--text-primary);

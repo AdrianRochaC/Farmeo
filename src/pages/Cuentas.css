@@ -315,6 +315,10 @@
   box-shadow: var(--shadow-heavy);
   border: 1px solid var(--border-primary);
   animation: slideUp 0.3s ease-out;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .modal-header {
@@ -342,6 +346,13 @@
 
 .modal-close:hover {
   color: var(--text-danger);
+}
+
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0.25rem; /* pequeño margen para el scroll */
 }
 
 /* Detalles dentro del modal */
@@ -415,6 +426,7 @@
   margin-top: 2rem;
   padding-top: 1rem;
   border-top: 1px solid var(--border-primary);
+  flex-shrink: 0;
 }
 
 /* Animations */

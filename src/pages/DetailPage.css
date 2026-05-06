@@ -45,6 +45,29 @@
   box-shadow: 0 4px 12px rgba(32, 58, 67, 0.3);
 }
 
+.detail-attachment-box {
+  margin: 1rem 0 1.25rem;
+}
+
+.detail-attachment-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius-small);
+  background: rgba(41, 98, 255, 0.12);
+  color: var(--text-info, #2962ff);
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid rgba(41, 98, 255, 0.35);
+  transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.detail-attachment-link:hover {
+  background: rgba(41, 98, 255, 0.2);
+  transform: translateY(-1px);
+}
+
 .detail-page h1 {
   font-size: 2rem;
   color: var(--text-primary);
