@@ -912,11 +912,21 @@
   z-index: 1;
 }
 
-/* Excepción para el modal de personalización */
-[data-background-type="image"] .personalization-overlay,
-[data-background-type="image"] .personalization-modal {
+/* Excepción: modales deben ser fixed y centrados en viewport (no relative del selector *) */
+[data-background-type="image"] .modal-overlay,
+[data-background-type="image"] .personalization-overlay {
   position: fixed !important;
-  z-index: 9999 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  z-index: 10000 !important;
+}
+
+[data-background-type="image"] .modal-window,
+[data-background-type="image"] .personalization-modal {
+  position: relative !important;
+  z-index: 10001 !important;
 }
 
 /* Excepciones para elementos que deben estar detrás */

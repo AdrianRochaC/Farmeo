@@ -3,6 +3,7 @@ import "./AdminCoursesPage.css";
 import { useNavigate } from "react-router-dom";
 import { BookOpenCheck, ClipboardList, Users2, BarChart3, User, Info, ChevronDown, ChevronRight } from "lucide-react";
 import { BACKEND_URL } from '../utils/api';
+import { downloadAttachment } from '../utils/downloadAttachment';
 // Debug removido - versión simple
 
 // Constantes para la API
@@ -971,13 +972,26 @@ const AdminCoursesPage = () => {
           {editingCourse &&
             (() => {
               const c = courses.find((x) => x.id === editingCourse);
-              const url = c?.attachmentUrl;
+              const url = c?.attachmentUrl || c?.attachment_url;
               if (!url) return null;
               return (
                 <div className="form-group">
                   <label>Documento publicado</label>
                   <p style={{ fontSize: "0.95rem", marginTop: 8 }}>
-                    <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: "#43e97b" }}>
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: "#43e97b" }}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        downloadAttachment(
+                          url,
+                          c?.attachmentName || c?.attachment_name || 'documento_curso',
+                          c?.attachmentMimetype || c?.attachment_mimetype
+                        );
+                      }}
+                    >
                       {c?.attachmentName || "Abrir documento"}
                     </a>
                   </p>

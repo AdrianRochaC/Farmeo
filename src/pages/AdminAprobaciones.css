@@ -271,45 +271,50 @@
   border: 1px solid var(--border-color);
 }
 
-/* Modal de Detalles */
-.solicitud-detail-modal {
-  max-width: 800px;
+/* Modal de Detalles — un solo contenedor con scroll (sin card interna) */
+.aprobaciones-detail-modal.modal-window {
+  width: min(900px, 96vw);
+  max-height: 92vh;
 }
 
-.modal-header {
-  border-bottom: 2px solid var(--border-color);
-  padding-bottom: 1.5rem;
-  margin-bottom: 2rem;
-}
-
-.modal-header h2 {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 1.75rem;
-}
-
-.modal-content {
+.aprobaciones-detail-modal .farmeo-modal-content {
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 1.25rem;
+  padding-bottom: 2rem;
 }
 
-.detail-section {
-  padding: 1rem;
+.aprobaciones-detail-section {
+  padding: 1rem 1.1rem;
   background: var(--bg-secondary);
   border-radius: 8px;
   border: 1px solid var(--border-color);
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.detail-section h3 {
+.aprobaciones-detail-section h3 {
   margin: 0 0 1rem 0;
   color: var(--text-primary);
   font-size: 1.2rem;
 }
 
-.detail-section p {
+.aprobaciones-detail-section p {
   margin: 0.5rem 0;
   color: var(--text-secondary);
+}
+
+.description-cargos-list .cargos-nombres {
+  display: block;
+  margin-top: 0.35rem;
+  line-height: 1.45;
+  word-break: break-word;
+  white-space: normal;
+  overflow: visible;
 }
 
 .detail-image {

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import ReactPlayer from "react-player";
 import axios from "axios";
 import "./DetailPage.css";
 import { BACKEND_URL } from '../utils/api';
+import { downloadAttachment } from '../utils/downloadAttachment';
 
 const DetailPage = () => {
   const { id } = useParams();
@@ -18,6 +19,8 @@ const DetailPage = () => {
   const [score, setScore] = useState(null);
   const [attemptsLeft, setAttemptsLeft] = useState(null);
   const [hasCompletedEvaluation, setHasCompletedEvaluation] = useState(false);
+  const [hasProgressRow, setHasProgressRow] = useState(false);
+  const startedProgressSaved = useRef(false);
 
   const token = localStorage.getItem("authToken");
   const userData = localStorage.getItem("user");
@@ -88,7 +91,7 @@ const DetailPage = () => {
           
           // Verificar si hay progreso real - usar múltiples campos para ser más robusto
           if (p.id || p.video_completed || p.evaluation_score !== null || p.attempts_used > 0) {
-            
+            setHasProgressRow(true);
             // Hay progreso registrado
             if (p.video_completed) {
               setVideoEnded(true);
@@ -133,36 +136,50 @@ const DetailPage = () => {
 
   if (!course) return <p>Cargando curso...</p>;
 
+  const saveProgress = (payload) => {
+    return axios.post(`${BACKEND_URL}/api/progress`, payload, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  };
+
   const handleProgress = (state) => {
     setPlayed(state.played);
-    
-    // Debug: mostrar progreso en consola
 
-    // Ya no usamos localStorage para saber si el curso fue iniciado
-    // Guardar progreso en la DB solo cuando el video termina
+    // Registrar "en progreso" la primera vez que reproduce el video
+    if (
+      !startedProgressSaved.current &&
+      !hasProgressRow &&
+      !videoEnded &&
+      state.played > 0.03 &&
+      user.rol !== "Admin"
+    ) {
+      startedProgressSaved.current = true;
+      saveProgress({
+        courseId: +id,
+        videoCompleted: false,
+        score: null,
+        total: null,
+        status: null,
+        attemptsUsed: 0,
+      })
+        .then(() => setHasProgressRow(true))
+        .catch(() => {});
+    }
+
     if (state.played >= 0.99 && !videoEnded) {
       setVideoEnded(true);
-      axios
-        .post(
-          `${BACKEND_URL}/api/progress`,
-          {
-            courseId: +id,
-            videoCompleted: true,
-            score: score?.score ?? null,
-            total: score?.total ?? null,
-            status: score
-              ? score.score >= Math.ceil(score.total * 0.6)
-                ? "aprobado"
-                : "reprobado"
-              : null,
-            attemptsUsed: course.attempts - attemptsLeft,
-          },
-          { headers: { Authorization: `Bearer ${token}` } }
-        )
-        .then(() => {
-        })
-        .catch((error) => {
-        });
+      saveProgress({
+        courseId: +id,
+        videoCompleted: true,
+        score: score?.score ?? null,
+        total: score?.total ?? null,
+        status: score
+          ? score.score >= Math.ceil(score.total * 0.6)
+            ? "aprobado"
+            : "reprobado"
+          : null,
+        attemptsUsed: course.attempts - attemptsLeft,
+      }).catch(() => {});
     }
   };
 
@@ -192,23 +209,14 @@ const DetailPage = () => {
     setShowQuiz(false);
     setTimerActive(false);
 
-    axios
-      .post(
-        `${BACKEND_URL}/api/progress`,
-        {
-          courseId: +id,
-          videoCompleted: true,
-          score: correct,
-          total,
-          status,
-          attemptsUsed: course.attempts - attemptsLeft,
-        },
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
-      .then(() => {
-        // Los intentos ya se redujeron en startQuiz
-      })
-      .catch(() => {});
+    saveProgress({
+      courseId: +id,
+      videoCompleted: true,
+      score: correct,
+      total,
+      status,
+      attemptsUsed: course.attempts - attemptsLeft,
+    }).catch(() => {});
   };
 
   const handleSelect = (qIdx, optIdx) => {
@@ -231,6 +239,14 @@ const DetailPage = () => {
               href={course.attachmentUrl || course.attachment_url}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                downloadAttachment(
+                  course.attachmentUrl || course.attachment_url,
+                  course.attachmentName || course.attachment_name || 'material_curso',
+                  course.attachmentMimetype || course.attachment_mimetype
+                );
+              }}
             >
               Descargar material complementario ({course.attachmentName || course.attachment_name || "PDF / Word"})
             </a>

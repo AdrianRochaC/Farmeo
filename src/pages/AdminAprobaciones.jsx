@@ -1,12 +1,71 @@
 import React, { useState, useEffect } from 'react';
-import { FaCheck, FaTimes, FaEye, FaFileAlt, FaVideo, FaImage, FaClock, FaCheckCircle, FaTimesCircle, FaGlobe, FaUserShield, FaUser, FaInfoCircle } from 'react-icons/fa';
+import { FaCheck, FaTimes, FaEye, FaFileAlt, FaVideo, FaImage, FaClock, FaCheckCircle, FaTimesCircle, FaGlobe, FaUserShield, FaBook } from 'react-icons/fa';
 import Modal from '../components/Modal';
+import DocPreviewModal from '../components/DocPreviewModal';
 import './AdminAprobaciones.css';
 import { BACKEND_URL } from '../utils/api';
 
 const API_URL = BACKEND_URL;
 
-const ParsedDescription = ({ description }) => {
+function parseSolicitudDatos(description) {
+  if (!description || !description.includes('| DATOS:')) return null;
+  try {
+    return JSON.parse(description.split('| DATOS:')[1].trim());
+  } catch {
+    return null;
+  }
+}
+
+function isCursoSolicitud(solicitud) {
+  if (!solicitud) return false;
+  return solicitud.contexto === 'curso' || (solicitud.descripcion || '').includes('Curso:');
+}
+
+function isProbableVideoUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const u = url.split('?')[0].toLowerCase();
+  if (u.includes('youtube.com') || u.includes('youtu.be')) return true;
+  return /\.(mp4|webm|ogg|mov|m4v)(\b|$)/i.test(u) || u.includes('/video/') || u.includes('video/upload');
+}
+
+function getYouTubeEmbedSrc(url) {
+  if (!url || typeof url !== 'string') return null;
+  const m = url.match(/(?:youtu\.be\/|embed\/|watch\?v=|v\/)([A-Za-z0-9_-]{6,})/);
+  if (m && m[1]) return `https://www.youtube.com/embed/${m[1]}`;
+  try {
+    const u = new URL(url);
+    const v = u.searchParams.get('v');
+    if (v) return `https://www.youtube.com/embed/${v}`;
+    if (u.hostname.includes('youtu.be')) {
+      const id = u.pathname.replace(/\//g, '');
+      if (id.length >= 6) return `https://www.youtube.com/embed/${id}`;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function isCursoJsonPayload(description, jsonData) {
+  if (!jsonData || typeof jsonData !== 'object') return false;
+  if (description && description.includes('Curso:')) return true;
+  return jsonData.title != null && (jsonData.videoUrl !== undefined || Array.isArray(jsonData.cargoIds));
+}
+
+function buildCargoNameMap(cargos) {
+  const map = {};
+  (cargos || []).forEach((c) => {
+    if (c?.id != null) map[c.id] = c.nombre;
+  });
+  return map;
+}
+
+function formatCargoIds(cargoIds, cargoNameById) {
+  if (!Array.isArray(cargoIds) || cargoIds.length === 0) return '';
+  return cargoIds
+    .map((id) => cargoNameById[id] || cargoNameById[String(id)] || `Cargo #${id}`)
+    .join(', ');
+}
+
+const ParsedDescription = ({ description, cargoNameById = {} }) => {
   if (!description) return null;
 
   try {
@@ -27,6 +86,78 @@ const ParsedDescription = ({ description }) => {
       console.warn('Error parsing JSON details', e);
     }
 
+    const formatSize = (bytes) => {
+      if (!bytes) return '';
+      const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(1024));
+      return `${parseFloat((bytes / Math.pow(1024, i)).toFixed(2))} ${sizes[i]}`;
+    };
+
+    /* --- Solicitud de curso (metadatos legibles; el vídeo/adjunto se ven en la zona de archivo) --- */
+    if (isCursoJsonPayload(description, jsonData)) {
+      const evalArr = Array.isArray(jsonData.evaluation) ? jsonData.evaluation : [];
+      return (
+        <div className="parsed-description curso-solicitud-meta">
+          <div className="description-tags">
+            <span className="tag tag-global">
+              <FaBook /> Curso
+            </span>
+          </div>
+          {jsonData.title && (
+            <div className="description-main-item">
+              <strong>Título:</strong> {jsonData.title}
+            </div>
+          )}
+          {jsonData.description && (
+            <div className="description-main-item" style={{ whiteSpace: 'pre-wrap' }}>
+              <strong>Descripción:</strong> {jsonData.description}
+            </div>
+          )}
+          {Array.isArray(jsonData.cargoIds) && jsonData.cargoIds.length > 0 && (
+            <div className="description-main-item description-cargos-list">
+              <strong>Cargos:</strong>{' '}
+              <span className="cargos-nombres">{formatCargoIds(jsonData.cargoIds, cargoNameById)}</span>
+            </div>
+          )}
+          {(jsonData.attempts != null || jsonData.timeLimit != null) && (
+            <div className="description-details-grid">
+              {jsonData.attempts != null && (
+                <div className="detail-item">
+                  <span className="detail-label">Intentos</span>
+                  <span className="detail-value">{jsonData.attempts}</span>
+                </div>
+              )}
+              {jsonData.timeLimit != null && (
+                <div className="detail-item">
+                  <span className="detail-label">Tiempo límite</span>
+                  <span className="detail-value">{jsonData.timeLimit}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {evalArr.length > 0 && (
+            <div className="description-main-item">
+              <strong>Evaluación:</strong> {evalArr.length} pregunta{evalArr.length !== 1 ? 's' : ''}
+            </div>
+          )}
+          {jsonData.attachmentName && (
+            <div className="description-details-grid">
+              <div className="detail-item full-width">
+                <span className="detail-label">Material adjunto</span>
+                <span className="detail-value">{jsonData.attachmentName}</span>
+              </div>
+              {jsonData.attachmentMimetype && (
+                <div className="detail-item">
+                  <span className="detail-label">Tipo adjunto</span>
+                  <span className="detail-value">{jsonData.attachmentMimetype}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // Extraer valores específicos para mostrar mejor
     const documento = metaItems.find(i => i.startsWith('Documento:'))?.replace('Documento:', '').trim();
     const isGlobal = metaItems.find(i => i.includes('Global: true'));
@@ -42,14 +173,6 @@ const ParsedDescription = ({ description }) => {
       }
       cleanRoles = cleanRoles.replace(/"/g, '');
     }
-
-    // Formatear tamaño de archivo si existe
-    const formatSize = (bytes) => {
-      if (!bytes) return '';
-      const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-      const i = Math.floor(Math.log(bytes) / Math.log(1024));
-      return `${parseFloat((bytes / Math.pow(1024, i)).toFixed(2))} ${sizes[i]}`;
-    };
 
     return (
       <div className="parsed-description">
@@ -129,12 +252,27 @@ const AdminAprobaciones = () => {
   const [loading, setLoading] = useState(true);
   const [selectedSolicitud, setSelectedSolicitud] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [docPreview, setDocPreview] = useState({ open: false, url: '', name: '' });
   const [filtro, setFiltro] = useState('todos'); // 'todos', 'pendientes', 'aprobadas', 'rechazadas'
   const [tipoFiltro, setTipoFiltro] = useState('todos'); // 'todos', 'bitacora', 'curso', 'documento'
+  const [cargosLista, setCargosLista] = useState([]);
+
+  const cargoNameById = React.useMemo(() => buildCargoNameMap(cargosLista), [cargosLista]);
 
   useEffect(() => {
     fetchSolicitudes();
   }, [filtro, tipoFiltro]);
+
+  useEffect(() => {
+    const token = localStorage.getItem('authToken');
+    if (!token) return;
+    fetch(`${API_URL}/api/cargos`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.cargos)) setCargosLista(data.cargos);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchSolicitudes = async () => {
     try {
@@ -235,6 +373,8 @@ const AdminAprobaciones = () => {
         return <FaImage />;
       case 'video':
         return <FaVideo />;
+      case 'curso':
+        return <FaBook />;
       case 'documento':
         return <FaFileAlt />;
       default:
@@ -256,9 +396,10 @@ const AdminAprobaciones = () => {
   };
 
   const getTipoContenido = (solicitud) => {
+    if (isCursoSolicitud(solicitud)) return 'curso';
     if (solicitud.tipo_contenido) return solicitud.tipo_contenido;
     if (solicitud.contexto === 'bitacora') return 'foto';
-    if (solicitud.contexto === 'curso') return 'documento';
+    if (solicitud.contexto === 'curso') return 'curso';
     if (solicitud.contexto === 'documento') return 'documento';
     return 'documento';
   };
@@ -351,28 +492,75 @@ const AdminAprobaciones = () => {
 
                   {solicitud.descripcion && (
                     <div className="solicitud-descripcion-container">
-                      <ParsedDescription description={solicitud.descripcion} />
+                      <ParsedDescription description={solicitud.descripcion} cargoNameById={cargoNameById} />
                     </div>
                   )}
                 </div>
 
-                {solicitud.archivo_url && (
-                  <div className="solicitud-preview">
-                    {getTipoContenido(solicitud) === 'foto' || getTipoContenido(solicitud) === 'video' ? (
-                      <img
-                        src={solicitud.archivo_url}
-                        alt="Preview"
-                        className="preview-image"
-                        onClick={() => openDetailModal(solicitud)}
-                      />
-                    ) : (
-                      <div className="preview-documento" onClick={() => openDetailModal(solicitud)}>
-                        <FaFileAlt size={40} />
-                        <span>{solicitud.archivo_nombre || 'Documento'}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const datos = parseSolicitudDatos(solicitud.descripcion || '');
+                  const tipo = getTipoContenido(solicitud);
+                  const videoSrc = tipo === 'curso' ? (datos?.videoUrl || solicitud.archivo_url) : solicitud.archivo_url;
+                  const hasMedia =
+                    solicitud.archivo_url ||
+                    (tipo === 'curso' && (datos?.videoUrl || datos?.attachmentUrl));
+                  if (!hasMedia) return null;
+
+                  const showVideoThumb =
+                    (tipo === 'video' || (tipo === 'curso' && videoSrc && isProbableVideoUrl(videoSrc)));
+                  const isFoto = tipo === 'foto';
+                  const ytEmbed = videoSrc && isProbableVideoUrl(videoSrc) ? getYouTubeEmbedSrc(videoSrc) : null;
+
+                  return (
+                    <div className="solicitud-preview">
+                      {showVideoThumb && videoSrc && !ytEmbed ? (
+                        <video
+                          src={videoSrc}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="preview-video"
+                          style={{
+                            maxHeight: 140,
+                            width: '100%',
+                            objectFit: 'cover',
+                            borderRadius: 8,
+                            cursor: 'pointer',
+                            background: '#111',
+                          }}
+                          onClick={() => openDetailModal(solicitud)}
+                        />
+                      ) : showVideoThumb && videoSrc && ytEmbed ? (
+                        <div className="preview-documento" onClick={() => openDetailModal(solicitud)}>
+                          <FaVideo size={40} />
+                          <span>Vista previa (YouTube)</span>
+                        </div>
+                      ) : isFoto && solicitud.archivo_url ? (
+                        <img
+                          src={solicitud.archivo_url}
+                          alt="Preview"
+                          className="preview-image"
+                          onClick={() => openDetailModal(solicitud)}
+                        />
+                      ) : tipo === 'curso' && datos?.attachmentUrl && !videoSrc ? (
+                        <div className="preview-documento" onClick={() => openDetailModal(solicitud)}>
+                          <FaFileAlt size={40} />
+                          <span>{datos.attachmentName || 'Material adjunto'}</span>
+                        </div>
+                      ) : tipo === 'curso' ? (
+                        <div className="preview-documento" onClick={() => openDetailModal(solicitud)}>
+                          <FaVideo size={36} />
+                          <span>Vídeo del curso</span>
+                        </div>
+                      ) : (
+                        <div className="preview-documento" onClick={() => openDetailModal(solicitud)}>
+                          <FaFileAlt size={40} />
+                          <span>{solicitud.archivo_nombre || 'Documento'}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="solicitud-footer">
@@ -427,14 +615,15 @@ const AdminAprobaciones = () => {
       </div>
 
       {/* Modal de Detalles */}
-      <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)}>
+      <Modal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Detalles de la Solicitud"
+        className="modal-xl aprobaciones-detail-modal"
+      >
         {selectedSolicitud && (
-          <div className="solicitud-detail-modal">
-            <div className="modal-header">
-              <h2>Detalles de la Solicitud</h2>
-            </div>
-            <div className="modal-content">
-              <div className="detail-section">
+          <>
+              <div className="aprobaciones-detail-section">
                 <h3>Información General</h3>
                 <p><strong>Usuario:</strong> {selectedSolicitud.usuario_nombre}</p>
                 <p><strong>Contexto:</strong> {selectedSolicitud.contexto || 'General'}</p>
@@ -444,36 +633,153 @@ const AdminAprobaciones = () => {
               </div>
 
               {selectedSolicitud.descripcion && (
-                <div className="detail-section">
+                <div className="aprobaciones-detail-section">
                   <h3>Descripción y Metadatos</h3>
-                  <ParsedDescription description={selectedSolicitud.descripcion} />
+                  <ParsedDescription description={selectedSolicitud.descripcion} cargoNameById={cargoNameById} />
                 </div>
               )}
 
-              {selectedSolicitud.archivo_url && (
-                <div className="detail-section">
-                  <h3>Archivo</h3>
-                  {getTipoContenido(selectedSolicitud) === 'foto' ? (
-                    <img src={selectedSolicitud.archivo_url} alt="Evidencia" className="detail-image" />
-                  ) : getTipoContenido(selectedSolicitud) === 'video' ? (
-                    <video src={selectedSolicitud.archivo_url} controls className="detail-video" />
-                  ) : (
+              {(() => {
+                const datosSel = parseSolicitudDatos(selectedSolicitud.descripcion || '');
+                const tipoSel = getTipoContenido(selectedSolicitud);
+                const videoSrc =
+                  tipoSel === 'curso'
+                    ? (datosSel?.videoUrl || selectedSolicitud.archivo_url)
+                    : selectedSolicitud.archivo_url;
+                const hasArchivo =
+                  !!selectedSolicitud.archivo_url ||
+                  (tipoSel === 'curso' && (datosSel?.videoUrl || datosSel?.attachmentUrl));
+                if (!hasArchivo) return null;
+
+                const yt =
+                  videoSrc && isProbableVideoUrl(videoSrc) ? getYouTubeEmbedSrc(videoSrc) : null;
+
+                if (tipoSel === 'curso') {
+                  return (
+                    <div className="aprobaciones-detail-section">
+                      <h3>Contenido del curso</h3>
+                      {videoSrc && yt && (
+                        <iframe
+                          title="Vídeo del curso"
+                          src={yt}
+                          style={{ width: '100%', aspectRatio: '16/9', border: 'none', borderRadius: 8 }}
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                        />
+                      )}
+                      {videoSrc && !yt && isProbableVideoUrl(videoSrc) && (
+                        <video
+                          src={videoSrc}
+                          controls
+                          className="detail-video"
+                          style={{ width: '100%', maxHeight: 420 }}
+                        />
+                      )}
+                      {videoSrc && !isProbableVideoUrl(videoSrc) && (
+                        <p>
+                          <a href={videoSrc} target="_blank" rel="noreferrer">
+                            Abrir enlace del recurso
+                          </a>
+                        </p>
+                      )}
+                      {datosSel?.attachmentUrl && (
+                        <div style={{ marginTop: 14 }}>
+                          <p style={{ fontWeight: 600, marginBottom: 8 }}>Material adjunto</p>
+                          <button
+                            type="button"
+                            className="btn-ver"
+                            onClick={() =>
+                              setDocPreview({
+                                open: true,
+                                url: datosSel.attachmentUrl,
+                                name: datosSel.attachmentName || 'Adjunto',
+                              })
+                            }
+                          >
+                            Ver adjunto (PDF u otro formato)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                if (tipoSel === 'foto') {
+                  return (
+                    <div className="aprobaciones-detail-section">
+                      <h3>Archivo</h3>
+                      <img src={selectedSolicitud.archivo_url} alt="Evidencia" className="detail-image" />
+                    </div>
+                  );
+                }
+
+                if (tipoSel === 'video') {
+                  return (
+                    <div className="aprobaciones-detail-section">
+                      <h3>Archivo</h3>
+                      {yt ? (
+                        <iframe
+                          title="Vídeo"
+                          src={yt}
+                          style={{ width: '100%', aspectRatio: '16/9', border: 'none', borderRadius: 8 }}
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                          allowFullScreen
+                        />
+                      ) : (
+                        <video src={selectedSolicitud.archivo_url} controls className="detail-video" />
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="aprobaciones-detail-section">
+                    <h3>Archivo</h3>
                     <div className="detail-documento">
                       <FaFileAlt size={60} />
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' }}>
                         <span style={{ fontWeight: 600 }}>{selectedSolicitud.archivo_nombre || 'Documento'}</span>
                         <button
-                          onClick={() => handleDownload(selectedSolicitud.archivo_url, selectedSolicitud.archivo_nombre)}
+                          type="button"
+                          onClick={() =>
+                            handleDownload(selectedSolicitud.archivo_url, selectedSolicitud.archivo_nombre)
+                          }
                           className="btn-ver"
-                          style={{ padding: '8px 16px', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}
+                          style={{
+                            padding: '8px 16px',
+                            fontSize: '0.9rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
                         >
                           <FaFileAlt /> Descargar Archivo
                         </button>
+                        <button
+                          type="button"
+                          className="btn-ver"
+                          style={{
+                            padding: '8px 16px',
+                            fontSize: '0.9rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                          onClick={() =>
+                            setDocPreview({
+                              open: true,
+                              url: selectedSolicitud.archivo_url,
+                              name: selectedSolicitud.archivo_nombre || 'Documento',
+                            })
+                          }
+                        >
+                          <FaEye /> Previsualizar
+                        </button>
                       </div>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {selectedSolicitud.estado === 'pendiente' && (
                 <div className="detail-actions">
@@ -493,7 +799,7 @@ const AdminAprobaciones = () => {
               )}
 
               {selectedSolicitud.estado !== 'pendiente' && (
-                <div className="detail-section">
+                <div className="aprobaciones-detail-section">
                   <h3>Información de Aprobación</h3>
                   <p><strong>Aprobado por:</strong> {selectedSolicitud.aprobador_nombre || 'N/A'}</p>
                   <p><strong>Fecha:</strong> {selectedSolicitud.fecha_aprobacion ? new Date(selectedSolicitud.fecha_aprobacion).toLocaleString('es-CO') : 'N/A'}</p>
@@ -502,10 +808,16 @@ const AdminAprobaciones = () => {
                   )}
                 </div>
               )}
-            </div>
-          </div>
+          </>
         )}
       </Modal>
+
+      <DocPreviewModal
+        isOpen={docPreview.open}
+        onClose={() => setDocPreview((p) => ({ ...p, open: false }))}
+        fileUrl={docPreview.url}
+        fileName={docPreview.name}
+      />
     </div>
   );
 };

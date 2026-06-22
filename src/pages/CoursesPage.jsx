@@ -2,10 +2,13 @@ import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import "./CoursesPage.css";
 import { BACKEND_URL } from '../utils/api';
+import { downloadAttachment } from '../utils/downloadAttachment';
+import { getCourseStatusDisplay } from '../utils/courseProgressStatus';
 import { Search, BookOpen, Clock, RotateCcw, Play, ChevronDown, ChevronRight, FileText } from "lucide-react";
 
 const CoursesPage = () => {
   const [courses, setCourses] = useState([]);
+  const [progressByCourseId, setProgressByCourseId] = useState({});
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   /** carpetas expandidas por defecto; false = colapsada */
@@ -37,13 +40,14 @@ const CoursesPage = () => {
 
       setLoading(true);
       const rol = user.rol;
-      const response = await fetch(`${BACKEND_URL}/api/courses?rol=${encodeURIComponent(rol)}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const headers = { Authorization: `Bearer ${token}` };
 
-      if (response.status === 401) {
+      const [coursesRes, progressRes] = await Promise.all([
+        fetch(`${BACKEND_URL}/api/courses?rol=${encodeURIComponent(rol)}`, { headers }),
+        fetch(`${BACKEND_URL}/api/progress`, { headers }),
+      ]);
+
+      if (coursesRes.status === 401 || progressRes.status === 401) {
         alert("⚠️ Sesión expirada. Inicia sesión nuevamente.");
         localStorage.removeItem("authToken");
         localStorage.removeItem("user");
@@ -51,11 +55,30 @@ const CoursesPage = () => {
         return;
       }
 
-      const data = await response.json();
+      const data = await coursesRes.json();
       if (data.success) {
         setCourses(data.courses);
       } else {
         alert("Error al cargar cursos");
+      }
+
+      const progressData = await progressRes.json();
+      if (progressData.success && Array.isArray(progressData.progress)) {
+        const byCourse = {};
+        progressData.progress.forEach((p) => {
+          byCourse[Number(p.course_id)] = {
+            course_id: p.course_id,
+            progress_id: p.id,
+            video_completed: p.video_completed,
+            evaluation_score: p.evaluation_score,
+            evaluation_total: p.evaluation_total,
+            evaluation_status: p.evaluation_status,
+            attempts_used: p.attempts_used,
+          };
+        });
+        setProgressByCourseId(byCourse);
+      } else {
+        setProgressByCourseId({});
       }
     } catch (err) {
       console.error("Error loading courses:", err);
@@ -170,7 +193,9 @@ const CoursesPage = () => {
 
                       {open && (
                         <div className="courses-container courses-folder-grid">
-                          {group.courses.map((course) => (
+                          {group.courses.map((course) => {
+                            const status = getCourseStatusDisplay(progressByCourseId[course.id]);
+                            return (
                             <div key={course.id} className="course-card compact-card">
                               <div className="course-card-image">
                                 {(() => {
@@ -199,7 +224,15 @@ const CoursesPage = () => {
                               </div>
 
                               <div className="course-card-content">
-                                <h3>{course.title}</h3>
+                                <div className="course-card-title-row">
+                                  <h3>{course.title}</h3>
+                                  <span
+                                    className={`course-status-badge ${status.className}`}
+                                    title={`Estado: ${status.label}`}
+                                  >
+                                    {status.label}
+                                  </span>
+                                </div>
                                 <p className="description-short">{course.description}</p>
 
                                 <div className="course-metadata">
@@ -213,7 +246,15 @@ const CoursesPage = () => {
                                     href={attachmentUrl(course)}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    onClick={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      downloadAttachment(
+                                        attachmentUrl(course),
+                                        attachmentName(course) || 'material_curso',
+                                        course.attachmentMimetype || course.attachment_mimetype
+                                      );
+                                    }}
                                   >
                                     <FileText size={16} />
                                     {attachmentName(course) || "Material PDF / Word"}
@@ -225,7 +266,8 @@ const CoursesPage = () => {
                                 </button>
                               </div>
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </section>

@@ -6,14 +6,21 @@ import "./Dashboard.css";
 import EvaluationPieChart from "../components/Charts/EvaluationPieChart";
 import ProgressChart from "../components/Charts/ProgressChart";
 import CourseCompletionChart from "../components/Charts/CourseCompletionChart";
+import UserCourseStatusChart from "../components/Charts/UserCourseStatusChart";
+import { countCourseStatusesForChart, getCourseStatusDisplay } from "../utils/courseProgressStatus";
 
 const Dashboard = () => {
   const [progress, setProgress] = useState([]);
   const [users, setUsers] = useState([]);
   const [generalStats, setGeneralStats] = useState(null);
+  const [cargosLista, setCargosLista] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [cargoFiltro, setCargoFiltro] = useState('todos');
+  const [cargoIdFiltro, setCargoIdFiltro] = useState('todos');
+  const [usuarioFiltro, setUsuarioFiltro] = useState('todos');
   const [showCharts, setShowCharts] = useState(true);
+  const [courseAssignments, setCourseAssignments] = useState([]);
+  /** Conteos por usuario calculados en el backend (progress_id null = sin empezar) */
+  const [chartSummary, setChartSummary] = useState([]);
 
   useEffect(() => {
     const token = localStorage.getItem("authToken");
@@ -21,22 +28,33 @@ const Dashboard = () => {
       setLoading(false);
       return;
     }
-    // Obtener usuarios, progreso y estadísticas generales en paralelo
+    // Obtener usuarios, progreso, estadísticas generales y cargos (para filtro por cuenta en BD)
     Promise.all([
       axios.get(`${BACKEND_URL}/api/users`, { headers: { Authorization: `Bearer ${token}` } }),
       axios.get(`${BACKEND_URL}/api/progress/all`, { headers: { Authorization: `Bearer ${token}` } }),
-      axios.get(`${BACKEND_URL}/api/stats/general`, { headers: { Authorization: `Bearer ${token}` } })
+      axios.get(`${BACKEND_URL}/api/stats/general`, { headers: { Authorization: `Bearer ${token}` } }),
+      axios.get(`${BACKEND_URL}/api/cargos`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => ({ data: { success: false } }))
     ])
-      .then(([usersRes, progressRes, statsRes]) => {
+      .then(([usersRes, progressRes, statsRes, cargosRes]) => {
         if (usersRes.data.success && progressRes.data.success) {
           setUsers(usersRes.data.users);
-          setProgress(progressRes.data.progress);
+          setProgress(progressRes.data.progress || []);
+          setCourseAssignments(
+            Array.isArray(progressRes.data.assignments) ? progressRes.data.assignments : []
+          );
+          setChartSummary(
+            Array.isArray(progressRes.data.chartSummary) ? progressRes.data.chartSummary : []
+          );
         } else {
           alert("❌ Error al cargar usuarios o progreso");
         }
 
         if (statsRes.data.success) {
           setGeneralStats(statsRes.data.stats);
+        }
+
+        if (cargosRes?.data?.success && Array.isArray(cargosRes.data.cargos)) {
+          setCargosLista(cargosRes.data.cargos);
         }
       })
       .catch((err) => {
@@ -52,12 +70,64 @@ const Dashboard = () => {
     return acc;
   }, {});
 
-  // Filtrar usuarios: solo los que no son admin ni Admin y están activos
-  let nonAdminUsers = users.filter(u => u.rol !== 'admin' && u.rol !== 'Admin' && u.activo === 1);
-  // Filtro por cargo
-  if (cargoFiltro !== 'todos') {
-    nonAdminUsers = nonAdminUsers.filter(u => u.rol === cargoFiltro);
-  }
+  const usuariosParaFiltro = useMemo(() => {
+    let list = users.filter((u) => u.rol !== 'admin' && u.rol !== 'Admin' && u.activo === 1);
+    if (cargoIdFiltro !== 'todos') {
+      list = list.filter(
+        (u) => u.cargo_id != null && String(u.cargo_id) === String(cargoIdFiltro)
+      );
+    }
+    return [...list].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es'));
+  }, [users, cargoIdFiltro]);
+
+  const nonAdminUsers = useMemo(() => {
+    let list = usuariosParaFiltro;
+    if (usuarioFiltro !== 'todos') {
+      list = list.filter((u) => String(u.id) === String(usuarioFiltro));
+    }
+    return list;
+  }, [usuariosParaFiltro, usuarioFiltro]);
+
+  const handleCargoFiltroChange = (value) => {
+    setCargoIdFiltro(value);
+    setUsuarioFiltro('todos');
+  };
+
+  const limpiarFiltros = () => {
+    setCargoIdFiltro('todos');
+    setUsuarioFiltro('todos');
+  };
+
+  /** Métricas de las tarjetas superiores: globales sin filtro; recalculadas con el mismo criterio que las gráficas si hay filtro */
+  const displayStats = useMemo(() => {
+    if (cargoIdFiltro === 'todos' && usuarioFiltro === 'todos') {
+      return generalStats;
+    }
+    const activos = nonAdminUsers.filter((u) => u.activo === 1);
+    const courseIds = new Set();
+    let sumPct = 0;
+    let nPoints = 0;
+    activos.forEach((user) => {
+      const cursos = progressByUser[user.nombre] || [];
+      cursos.forEach((curso) => {
+        courseIds.add(curso.course_id);
+        const videoProgress = curso.video_completed ? 100 : 0;
+        const hasEval = curso.evaluation_total && curso.evaluation_total > 0;
+        const evalProgress =
+          hasEval && curso.evaluation_score !== null
+            ? (curso.evaluation_score / curso.evaluation_total) * 100
+            : 0;
+        const cursoProgreso = hasEval ? (videoProgress + evalProgress) / 2 : videoProgress;
+        sumPct += cursoProgreso;
+        nPoints += 1;
+      });
+    });
+    return {
+      usuarios_activos: activos.length,
+      total_cursos: courseIds.size,
+      progreso_promedio_general: nPoints > 0 ? sumPct / nPoints : 0,
+    };
+  }, [cargoIdFiltro, usuarioFiltro, generalStats, nonAdminUsers, progressByUser]);
 
   // Preparar datos para gráficas
   const chartData = useMemo(() => {
@@ -129,6 +199,60 @@ const Dashboard = () => {
     };
   }, [nonAdminUsers, progressByUser]);
 
+  /** Estados por usuario para la gráfica (prioriza chartSummary del backend) */
+  const userCourseStatusRows = useMemo(() => {
+    const allowedIds = new Set(nonAdminUsers.map((u) => String(u.id)));
+
+    let rows =
+      chartSummary.length > 0
+        ? chartSummary
+            .filter((s) => allowedIds.has(String(s.userId)))
+            .map((s) => ({
+              userId: s.userId,
+              nombre: s.nombre,
+              sinEmpezar: Number(s.sinEmpezar) || 0,
+              enProgreso: Number(s.enProgreso) || 0,
+              completados: Number(s.completados) || 0,
+              total: Number(s.total) || 0,
+            }))
+        : nonAdminUsers.map((user) => {
+            const counts = countCourseStatusesForChart(
+              user,
+              progress,
+              courseAssignments,
+              cargosLista
+            );
+            return {
+              userId: user.id,
+              nombre: user.nombre,
+              sinEmpezar: counts.sinEmpezar,
+              enProgreso: counts.enProgreso,
+              completados: counts.completados,
+              total: counts.total,
+            };
+          });
+
+    if (usuarioFiltro !== 'todos') {
+      rows = rows.filter((r) => String(r.userId) === String(usuarioFiltro));
+    }
+    if (cargoIdFiltro !== 'todos') {
+      rows = rows.filter((r) => {
+        const u = nonAdminUsers.find((x) => String(x.id) === String(r.userId));
+        return u && u.cargo_id != null && String(u.cargo_id) === String(cargoIdFiltro);
+      });
+    }
+
+    return rows.filter((row) => row.total > 0);
+  }, [
+    nonAdminUsers,
+    chartSummary,
+    progress,
+    courseAssignments,
+    cargosLista,
+    usuarioFiltro,
+    cargoIdFiltro,
+  ]);
+
   // Función para descargar reporte en PDF
   const downloadPDF = async () => {
     try {
@@ -157,7 +281,8 @@ const Dashboard = () => {
       yPosition = 45;
 
       // Estadísticas generales con cajas coloridas
-      if (generalStats) {
+      const statsPdf = displayStats || generalStats;
+      if (statsPdf) {
         pdf.setFontSize(16);
         pdf.setTextColor(0, 0, 0);
         pdf.text('Estadísticas Generales', 20, yPosition);
@@ -172,7 +297,7 @@ const Dashboard = () => {
         pdf.roundedRect(startX, yPosition, boxWidth, boxHeight, 3, 3, 'F');
         pdf.setFontSize(20);
         pdf.setTextColor(255, 255, 255);
-        pdf.text(`${generalStats.usuarios_activos || 0}`, startX + boxWidth / 2, yPosition + 12, { align: 'center' });
+        pdf.text(`${statsPdf.usuarios_activos || 0}`, startX + boxWidth / 2, yPosition + 12, { align: 'center' });
         pdf.setFontSize(9);
         pdf.text('Usuarios Activos', startX + boxWidth / 2, yPosition + 20, { align: 'center' });
 
@@ -180,7 +305,7 @@ const Dashboard = () => {
         pdf.setFillColor(16, 185, 129);
         pdf.roundedRect(startX + boxWidth + 5, yPosition, boxWidth, boxHeight, 3, 3, 'F');
         pdf.setFontSize(20);
-        pdf.text(`${generalStats.total_cursos || 0}`, startX + boxWidth + 5 + boxWidth / 2, yPosition + 12, { align: 'center' });
+        pdf.text(`${statsPdf.total_cursos || 0}`, startX + boxWidth + 5 + boxWidth / 2, yPosition + 12, { align: 'center' });
         pdf.setFontSize(9);
         pdf.text('Cursos Totales', startX + boxWidth + 5 + boxWidth / 2, yPosition + 20, { align: 'center' });
 
@@ -188,7 +313,7 @@ const Dashboard = () => {
         pdf.setFillColor(245, 158, 11);
         pdf.roundedRect(startX + (boxWidth + 5) * 2, yPosition, boxWidth, boxHeight, 3, 3, 'F');
         pdf.setFontSize(20);
-        pdf.text(`${generalStats.progreso_promedio_general ? Math.round(generalStats.progreso_promedio_general) : 0}%`, startX + (boxWidth + 5) * 2 + boxWidth / 2, yPosition + 12, { align: 'center' });
+        pdf.text(`${statsPdf.progreso_promedio_general ? Math.round(statsPdf.progreso_promedio_general) : 0}%`, startX + (boxWidth + 5) * 2 + boxWidth / 2, yPosition + 12, { align: 'center' });
         pdf.setFontSize(9);
         pdf.text('Progreso Promedio', startX + (boxWidth + 5) * 2 + boxWidth / 2, yPosition + 20, { align: 'center' });
 
@@ -351,8 +476,8 @@ const Dashboard = () => {
           <span className="dashboard-subtitle">Solo visible para administradores.</span>
         </div>
 
-        {/* Estadísticas generales */}
-        {generalStats ? (
+        {/* Estadísticas generales (globales o alineadas al filtro activo) */}
+        {displayStats ? (
           <div style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
@@ -363,21 +488,30 @@ const Dashboard = () => {
             borderRadius: '12px',
             border: '1px solid var(--border-color)'
           }}>
+            {(cargoIdFiltro !== 'todos' || usuarioFiltro !== 'todos') && (
+              <div style={{ gridColumn: '1 / -1', textAlign: 'center', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '-0.25rem' }}>
+                Métricas según usuarios visibles con el filtro actual
+              </div>
+            )}
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'var(--primary-color)' }}>
-                {generalStats.usuarios_activos || 0}
+                {displayStats.usuarios_activos || 0}
               </div>
               <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Usuarios Activos</div>
             </div>
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'var(--success-color)' }}>
-                {generalStats.total_cursos || 0}
+                {displayStats.total_cursos || 0}
               </div>
-              <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Cursos Totales</div>
+              <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                {(cargoIdFiltro !== 'todos' || usuarioFiltro !== 'todos')
+                  ? 'Cursos con actividad (vista actual)'
+                  : 'Cursos Totales'}
+              </div>
             </div>
             <div style={{ textAlign: 'center' }}>
               <div style={{ fontSize: '2rem', fontWeight: 'bold', color: 'var(--info-color)' }}>
-                {generalStats.progreso_promedio_general ? Math.round(generalStats.progreso_promedio_general) : 0}%
+                {displayStats.progreso_promedio_general ? Math.round(displayStats.progreso_promedio_general) : 0}%
               </div>
               <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Progreso Promedio</div>
             </div>
@@ -400,20 +534,51 @@ const Dashboard = () => {
           </div>
         )}
 
-        {/* Filtro de cargos */}
+        {/* Filtros: cargo y empleado */}
         <div style={{ marginTop: '1.5rem', marginBottom: '1.5rem', textAlign: 'center', display: 'flex', gap: '1rem', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
           <div>
             <label style={{ fontWeight: 500, marginRight: 8 }}>Filtrar por cargo:</label>
-            <select value={cargoFiltro} onChange={e => setCargoFiltro(e.target.value)} style={{ padding: '0.4rem 1rem', borderRadius: 8, border: '1.5px solid #bcd2f7', fontSize: '1rem' }}>
+            <select
+              value={cargoIdFiltro}
+              onChange={(e) => handleCargoFiltroChange(e.target.value)}
+              style={{ padding: '0.4rem 1rem', borderRadius: 8, border: '1.5px solid #bcd2f7', fontSize: '1rem' }}
+            >
               <option value="todos">Todos</option>
-              {[...new Set(users.filter(u => u.rol !== 'admin' && u.rol !== 'Admin' && u.activo === 1).map(u => u.rol))].map(rol => {
-                let rLabel = rol;
-                if (rLabel.startsWith('["') && rLabel.endsWith('"]')) rLabel = rLabel.slice(2, -2);
-                if (rLabel.startsWith('[') && rLabel.endsWith(']')) rLabel = rLabel.slice(1, -1);
-                return <option key={rol} value={rol}>{rLabel.charAt(0).toUpperCase() + rLabel.slice(1).replace(/"/g, '')}</option>;
-              })}
+              {cargosLista.map((c) => (
+                <option key={c.id} value={String(c.id)}>{c.nombre}</option>
+              ))}
             </select>
           </div>
+          <div>
+            <label style={{ fontWeight: 500, marginRight: 8 }}>Filtrar por empleado:</label>
+            <select
+              value={usuarioFiltro}
+              onChange={(e) => setUsuarioFiltro(e.target.value)}
+              style={{ padding: '0.4rem 1rem', borderRadius: 8, border: '1.5px solid #bcd2f7', fontSize: '1rem', minWidth: 220 }}
+            >
+              <option value="todos">Todos</option>
+              {usuariosParaFiltro.map((u) => (
+                <option key={u.id} value={String(u.id)}>{u.nombre}</option>
+              ))}
+            </select>
+          </div>
+          {(cargoIdFiltro !== 'todos' || usuarioFiltro !== 'todos') && (
+            <button
+              type="button"
+              onClick={limpiarFiltros}
+              style={{
+                padding: '0.5rem 1.25rem',
+                borderRadius: '8px',
+                border: 'none',
+                background: 'var(--gradient-primary, linear-gradient(135deg, #7c3aed, #6366f1))',
+                color: 'white',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Limpiar filtros
+            </button>
+          )}
           <button
             onClick={() => setShowCharts(!showCharts)}
             style={{
@@ -481,6 +646,14 @@ const Dashboard = () => {
                   <p className="chart-description">Cursos completados vs pendientes organizados por departamento</p>
                   <CourseCompletionChart data={chartData.completionByCargo} />
                 </div>
+
+                <div className="chart-card chart-card-wide">
+                  <h3>Estados de cursos por usuario</h3>
+                  <p className="chart-description">
+                    Por cada usuario: cuántos cursos están sin empezar, en progreso o finalizados (según el filtro actual)
+                  </p>
+                  <UserCourseStatusChart data={userCourseStatusRows} />
+                </div>
               </div>
             </div>
           )}
@@ -491,53 +664,77 @@ const Dashboard = () => {
           ) : (
             <div className="dashboard-users-grid">
               {nonAdminUsers.map((user, idx) => {
-                const cursos = progressByUser[user.nombre] || [];
+                const cursos = progress.filter(
+                  (p) =>
+                    (p.user_id != null && String(p.user_id) === String(user.id)) ||
+                    String(p.nombre || '').trim().toLowerCase() ===
+                      String(user.nombre || '').trim().toLowerCase()
+                );
                 return (
                   <div key={user.id} className="dashboard-user-group">
-                    <div className="dashboard-user-header" style={{ justifyContent: 'space-between', display: 'flex', alignItems: 'center' }}>
+                    <div className="dashboard-user-header">
                       <span className="dashboard-user-icon">
                         <svg width="32" height="32" viewBox="0 0 24 24" fill="#3f51b5" xmlns="http://www.w3.org/2000/svg">
                           <circle cx="12" cy="8" r="4" />
                           <path d="M4 20c0-3.3 2.7-6 6-6h4c3.3 0 6 2.7 6 6" />
                         </svg>
                       </span>
-                      <h2 style={{ margin: 0, fontWeight: 700, fontSize: '1.18rem', color: '#2a3b4d', flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.nombre}</h2>
-                      <span className="dashboard-user-role" style={{ marginLeft: 8, fontSize: '0.98rem', fontWeight: 600, background: '#eaf1fa', color: '#3f51b5', borderRadius: 7, padding: '2px 10px', border: '1px solid #d2e3f7', display: 'inline-flex', alignItems: 'center', letterSpacing: '0.01em' }}>
-                        {(() => {
-                          let r = user.rol || 'Sin rol';
-                          if (r.startsWith('["') && r.endsWith('"]')) r = r.slice(2, -2);
-                          if (r.startsWith('[') && r.endsWith(']')) r = r.slice(1, -1);
-                          return r.charAt(0).toUpperCase() + r.slice(1).replace(/"/g, '');
-                        })()}
+                      <h2 className="dashboard-user-name">{user.nombre}</h2>
+                      <span className="dashboard-user-role" title={user.cargo_nombre || user.rol || 'Sin cargo'}>
+                        {user.cargo_nombre ||
+                          (() => {
+                            let r = user.rol || 'Sin cargo';
+                            if (r.startsWith('["') && r.endsWith('"]')) r = r.slice(2, -2);
+                            if (r.startsWith('[') && r.endsWith(']')) r = r.slice(1, -1);
+                            return r.charAt(0).toUpperCase() + r.slice(1).replace(/"/g, '');
+                          })()}
                       </span>
                     </div>
                     <div className="dashboard-user-count">
-                      {cursos.length > 0 ? `${cursos.length} curso${cursos.length > 1 ? 's' : ''}` : 'Sin progreso aún'}
+                      {cursos.length > 0
+                        ? `${cursos.length} curso${cursos.length > 1 ? 's' : ''} asignado${cursos.length > 1 ? 's' : ''}`
+                        : 'Sin cursos asignados'}
                     </div>
                     <div className="dashboard-grid">
                       {cursos.length > 0 ? cursos.map((item, cidx) => {
+                        const courseStatus = getCourseStatusDisplay({
+                          progress_id: item.progress_id ?? item.id,
+                          video_completed: item.video_completed,
+                          evaluation_score: item.evaluation_score,
+                          evaluation_total: item.evaluation_total,
+                          evaluation_status: item.evaluation_status,
+                          attempts_used: item.attempts_used,
+                        });
                         const videoProgress = item.video_completed ? 100 : 0;
                         const hasEval = item.evaluation_total && item.evaluation_total > 0;
                         const scorePercent = hasEval && item.evaluation_score !== null ? ((item.evaluation_score / item.evaluation_total) * 100).toFixed(1) : null;
-                        const status = item.evaluation_status?.toLowerCase();
-                        let estadoClase = 'estado-amarillo';
-                        let estadoTexto = '🟡 Pendiente';
-                        if (!hasEval && item.video_completed) {
-                          estadoClase = 'estado-verde';
-                          estadoTexto = '🟢 Completado';
-                        } else if (hasEval && status === 'aprobado') {
-                          estadoClase = 'estado-verde';
-                          estadoTexto = '🟢 Aprobado';
-                        } else if (hasEval && status === 'reprobado') {
-                          estadoClase = 'estado-rojo';
-                          estadoTexto = '🔴 Reprobado';
+                        const evalStatus = item.evaluation_status?.toLowerCase();
+                        let evalClase = 'estado-amarillo';
+                        let evalTexto = '🟡 Evaluación pendiente';
+                        if (!hasEval) {
+                          evalTexto = '— Sin evaluación';
+                        } else if (evalStatus === 'aprobado') {
+                          evalClase = 'estado-verde';
+                          evalTexto = '🟢 Evaluación aprobada';
+                        } else if (evalStatus === 'reprobado') {
+                          evalClase = 'estado-rojo';
+                          evalTexto = '🔴 Evaluación reprobada';
                         }
                         return (
                           <div key={cidx} className="dashboard-curso-card">
                             <div className="dashboard-progreso-header">
                               <h3>{item.curso || `Curso ID ${item.course_id}`}</h3>
-                              <span className={`dashboard-estado-evaluacion dashboard-estado-${estadoClase.split('-')[1]}`}>{estadoTexto}</span>
+                              <span className={`course-status-badge ${courseStatus.className}`}>
+                                {courseStatus.label}
+                              </span>
                             </div>
+                            {hasEval && (
+                              <div className="dashboard-eval-chip">
+                                <span className={`dashboard-estado-evaluacion dashboard-estado-${evalClase.split('-')[1]}`}>
+                                  {evalTexto}
+                                </span>
+                              </div>
+                            )}
                             <div className="dashboard-progreso-section">
                               <label>🎬 Video completado</label>
                               <div className="dashboard-barra-progreso">
@@ -564,7 +761,7 @@ const Dashboard = () => {
                             </div>
                           </div>
                         );
-                      }) : <div className="dashboard-error">Este usuario aún no tiene progreso registrado.</div>}
+                      }) : <div className="dashboard-error">Este usuario no tiene cursos asignados para su cargo.</div>}
                     </div>
                   </div>
                 );

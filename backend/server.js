@@ -1305,9 +1305,23 @@ app.get('/api/test', function (req, res) {
   res.json({ message: 'Backend funcionando correctamente' });
 });
 
+// Contraseña bcrypt o texto plano legacy (usuarios antiguos)
+function verifyUserPassword(plainPassword, storedPassword) {
+  if (!storedPassword) return Promise.resolve(false);
+  var stored = String(storedPassword);
+  var isBcrypt =
+    stored.startsWith('$2a$') ||
+    stored.startsWith('$2b$') ||
+    stored.startsWith('$2y$');
+  if (isBcrypt) {
+    return bcrypt.compare(plainPassword, stored);
+  }
+  return Promise.resolve(plainPassword === stored);
+}
+
 // Ruta de login (compatible con versiones antiguas)
 app.post('/api/login', function (req, res) {
-  var email = req.body.email;
+  var email = String(req.body.email || '').trim().toLowerCase();
   var password = req.body.password;
 
   // Validaciones básicas
@@ -1318,12 +1332,15 @@ app.post('/api/login', function (req, res) {
     });
   }
 
+  var connectionRef = null;
+
   // Conectar a la base de datos
   createConnection()
     .then(function (connection) {
-      // Buscar usuario por email
+      connectionRef = connection;
+      // Buscar usuario por email (sin distinguir mayúsculas)
       return connection.execute(
-        'SELECT id, nombre, email, password, rol, activo FROM usuarios WHERE email = ?',
+        'SELECT id, nombre, email, password, rol, activo FROM usuarios WHERE LOWER(TRIM(email)) = ?',
         [email]
       );
     })
@@ -1331,6 +1348,7 @@ app.post('/api/login', function (req, res) {
       var users = results[0];
 
       if (users.length === 0) {
+        if (connectionRef) connectionRef.end();
         return res.status(401).json({
           success: false,
           message: 'Email o contraseña incorrectos'
@@ -1341,6 +1359,7 @@ app.post('/api/login', function (req, res) {
 
       // Verificar si el usuario está activo
       if (!user.activo) {
+        if (connectionRef) connectionRef.end();
         return res.status(403).json({
           success: false,
           message: 'Usuario desactivado'
@@ -1348,8 +1367,9 @@ app.post('/api/login', function (req, res) {
       }
 
       // Verificar contraseña
-      return bcrypt.compare(password, user.password)
+      return verifyUserPassword(password, user.password)
         .then(function (isValidPassword) {
+          if (connectionRef) connectionRef.end();
           if (!isValidPassword) {
             return res.status(401).json({
               success: false,
@@ -1378,7 +1398,7 @@ app.post('/api/login', function (req, res) {
             activo: user.activo
           };
 
-          res.json({
+          return res.json({
             success: true,
             message: 'Login exitoso',
             user: userWithoutPassword,
@@ -1387,6 +1407,7 @@ app.post('/api/login', function (req, res) {
         });
     })
     .catch(function (error) {
+      if (connectionRef) connectionRef.end().catch(function () {});
       console.error('Error en login:', error);
       res.status(500).json({
         success: false,
@@ -1642,20 +1663,25 @@ app.get('/api/users', verifyToken, async (req, res) => {
     if (isSuperAdmin) {
       // SuperAdmin ve todos los usuarios
       const [allUsers] = await connection.execute(
-        `SELECT id, nombre, email, rol, rol_detallado, activo, admin_asignado_id, organizacion_id 
-         FROM usuarios ORDER BY nombre`
+        `SELECT u.id, u.nombre, u.email, u.rol, u.rol_detallado, u.activo, u.admin_asignado_id, u.organizacion_id,
+                u.cargo_id, cg.nombre AS cargo_nombre
+         FROM usuarios u
+         LEFT JOIN cargos cg ON u.cargo_id = cg.id
+         ORDER BY u.nombre`
       );
       users = allUsers;
     } else if (isAdmin) {
       // Admin/SuperAdmin ve: sus empleados asignados + usuarios sin admin asignado + todos si es SuperAdmin (pero SuperAdmin cae arriba si rol es exacto)
       console.log('⚡ [API/USERS] Admin requesting users. ID:', userId);
       const [adminUsers] = await connection.execute(
-        `SELECT id, nombre, email, rol, rol_detallado, activo, admin_asignado_id, organizacion_id 
-         FROM usuarios 
-         WHERE admin_asignado_id = ? 
-            OR id = ?
-            OR (admin_asignado_id IS NULL AND (rol_detallado = 'Empleado' OR rol_detallado IS NULL))
-         ORDER BY nombre`,
+        `SELECT u.id, u.nombre, u.email, u.rol, u.rol_detallado, u.activo, u.admin_asignado_id, u.organizacion_id,
+                u.cargo_id, cg.nombre AS cargo_nombre
+         FROM usuarios u
+         LEFT JOIN cargos cg ON u.cargo_id = cg.id
+         WHERE u.admin_asignado_id = ? 
+            OR u.id = ?
+            OR (u.admin_asignado_id IS NULL AND (u.rol_detallado = 'Empleado' OR u.rol_detallado IS NULL))
+         ORDER BY u.nombre`,
         [userId, userId]
       );
       console.log('⚡ [API/USERS] Admin found users count:', adminUsers.length);
@@ -1663,8 +1689,11 @@ app.get('/api/users', verifyToken, async (req, res) => {
     } else {
       // Empleados no pueden ver otros usuarios (o solo su propio perfil)
       const [ownUser] = await connection.execute(
-        `SELECT id, nombre, email, rol, rol_detallado, activo, admin_asignado_id, organizacion_id 
-         FROM usuarios WHERE id = ?`,
+        `SELECT u.id, u.nombre, u.email, u.rol, u.rol_detallado, u.activo, u.admin_asignado_id, u.organizacion_id,
+                u.cargo_id, cg.nombre AS cargo_nombre
+         FROM usuarios u
+         LEFT JOIN cargos cg ON u.cargo_id = cg.id
+         WHERE u.id = ?`,
         [userId]
       );
       users = ownUser;
@@ -2279,25 +2308,35 @@ app.get('/api/courses', verifyToken, async (req, res) => {
     // CAMBIO: Ahora usamos la tabla course_targets para filtrar
     let courses;
     if (rol) {
-      // Si se pasa un rol, buscar el cargo_id correspondiente y filtrar
+      // Mismo criterio que progress/all: rol puede venir como JSON ["Cargo"]
       const [cargoInfo] = await connection.execute(
-        'SELECT id FROM cargos WHERE nombre = ?',
-        [rol]
+        `SELECT id FROM cargos
+         WHERE TRIM(nombre) = TRIM(
+           REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?, '["', ''), '"]', ''), '"', ''), '[', ''), ']', '')
+         )
+            OR LOWER(TRIM(nombre)) = LOWER(TRIM(
+           REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(?, '["', ''), '"]', ''), '"', ''), '[', ''), ']', '')
+         ))`,
+        [rol, rol]
       );
 
       if (cargoInfo.length > 0) {
-        const cargoId = cargoInfo[0].id;
-        [courses] = await connection.execute(`
+        const cargoIds = cargoInfo.map((r) => r.id);
+        const placeholders = cargoIds.map(() => '?').join(', ');
+        [courses] = await connection.execute(
+          `
           SELECT DISTINCT c.*, GROUP_CONCAT(DISTINCT cg.nombre SEPARATOR ', ') as cargos_nombres,
                  MAX(cf.nombre) AS folder_nombre
           FROM courses c
           INNER JOIN course_targets ct ON c.id = ct.course_id
           INNER JOIN cargos cg ON ct.cargo_id = cg.id
           LEFT JOIN course_folders cf ON c.folder_id = cf.id
-          WHERE ct.cargo_id = ?
+          WHERE ct.cargo_id IN (${placeholders})
           GROUP BY c.id
           ORDER BY c.created_at DESC
-        `, [cargoId]);
+        `,
+          cargoIds
+        );
       } else {
         courses = [];
       }
@@ -2357,6 +2396,24 @@ app.get('/api/courses', verifyToken, async (req, res) => {
     res.json({ success: true, courses: formattedCourses });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Error interno del servidor' });
+  }
+});
+
+// Asignaciones curso ↔ cargo (ANTES de /api/courses/:id para evitar 404)
+app.get('/api/courses/assignments', verifyToken, async (req, res) => {
+  let connection;
+  try {
+    connection = await createConnection();
+    const [rows] = await connection.execute(
+      `SELECT ct.course_id, ct.cargo_id, c.title AS curso
+       FROM course_targets ct
+       INNER JOIN courses c ON c.id = ct.course_id`
+    );
+    await connection.end();
+    return res.json({ success: true, assignments: rows });
+  } catch (error) {
+    if (connection) await connection.end();
+    return res.status(500).json({ success: false, message: 'Error al cargar asignaciones' });
   }
 });
 
@@ -2588,7 +2645,16 @@ app.post('/api/progress', verifyToken, async (req, res) => {
     );
 
     if (existing.length > 0) {
-      // Actualizar progreso
+      const prev = existing[0];
+      const nextVideoCompleted = videoCompleted ? 1 : (prev.video_completed ? 1 : 0);
+      const nextAttempts = Math.max(Number(attemptsUsed) || 0, Number(prev.attempts_used) || 0);
+      const nextScore = score !== undefined && score !== null ? score : prev.evaluation_score;
+      const nextTotal = total !== undefined && total !== null ? total : prev.evaluation_total;
+      const hasEval = nextTotal != null && Number(nextTotal) > 0;
+      const nextStatus = hasEval
+        ? (status ?? prev.evaluation_status)
+        : null;
+
       await connection.execute(
         `UPDATE course_progress SET 
           video_completed = ?,
@@ -2598,15 +2664,31 @@ app.post('/api/progress', verifyToken, async (req, res) => {
           attempts_used = ?,
           updated_at = CURRENT_TIMESTAMP
         WHERE user_id = ? AND course_id = ?`,
-        [videoCompleted, score, total, status, attemptsUsed, userId, courseId]
+        [
+          nextVideoCompleted,
+          hasEval ? nextScore : null,
+          hasEval ? nextTotal : null,
+          nextStatus,
+          nextAttempts,
+          userId,
+          courseId,
+        ]
       );
     } else {
-      // Crear nuevo progreso
+      const hasEval = total != null && Number(total) > 0;
       await connection.execute(
         `INSERT INTO course_progress 
           (user_id, course_id, video_completed, evaluation_score, evaluation_total, evaluation_status, attempts_used)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [userId, courseId, videoCompleted, score, total, status, attemptsUsed]
+        [
+          userId,
+          courseId,
+          videoCompleted ? 1 : 0,
+          hasEval ? score : null,
+          hasEval ? total : null,
+          hasEval ? status : null,
+          attemptsUsed || 0,
+        ]
       );
     }
 
@@ -2666,6 +2748,7 @@ app.get('/api/progress', verifyToken, async (req, res) => {
     connection = await createConnection();
     const [rows] = await connection.execute(
       `SELECT 
+        cp.id,
         cp.course_id,
         cp.video_completed,
         cp.evaluation_score,
@@ -2690,9 +2773,133 @@ app.get('/api/progress', verifyToken, async (req, res) => {
   }
 });
 
+// Normalizar rol guardado como JSON ["Cargo"] → Cargo
+function normalizeRolForCargo(rol) {
+  if (rol == null) return '';
+  return String(rol)
+    .replace(/\["/g, '')
+    .replace(/"\]/g, '')
+    .replace(/"/g, '')
+    .replace(/\[/g, '')
+    .replace(/\]/g, '')
+    .trim();
+}
+
+/** Puntuación para elegir la mejor fila cuando hay duplicados (asignado + progreso). */
+function progressRowScore(row) {
+  if (!row) return 0;
+  let s = 0;
+  if (row.progress_id != null && Number(row.progress_id) > 0) s += 100;
+  if (Number(row.video_completed) === 1) s += 50;
+  if (Number(row.attempts_used) > 0) s += 20;
+  if (row.evaluation_score != null && row.evaluation_score !== '') s += 15;
+  if (row.evaluation_status) s += 10;
+  return s;
+}
+
+function mergeProgressRows(rows) {
+  const map = new Map();
+  (rows || []).forEach((r) => {
+    const key = `${r.user_id}-${r.course_id}`;
+    const prev = map.get(key);
+    if (!prev || progressRowScore(r) > progressRowScore(prev)) {
+      map.set(key, r);
+    }
+  });
+  return Array.from(map.values());
+}
+
+/** Sin registro de actividad = sin empezar; con progress_id o video/intentos = en progreso o completado */
+function classifyProgressRowForChart(row) {
+  if (!row) return 'sinEmpezar';
+
+  const pid = row.progress_id;
+  const hasProgressId = pid != null && pid !== undefined && Number(pid) > 0;
+  const videoDone = Number(row.video_completed) === 1;
+  const evalTotal = Number(row.evaluation_total) || 0;
+  const hasEval = evalTotal > 0;
+  const evalStatus = String(row.evaluation_status || '').toLowerCase();
+  const hasActivity =
+    hasProgressId ||
+    Number(row.attempts_used) > 0 ||
+    videoDone ||
+    (hasEval && row.evaluation_score != null && row.evaluation_score !== '') ||
+    evalStatus === 'reprobado' ||
+    evalStatus === 'pendiente';
+
+  if (!hasActivity) return 'sinEmpezar';
+  if (videoDone && (!hasEval || evalStatus === 'aprobado')) return 'completados';
+  return 'enProgreso';
+}
+
+function buildChartSummaryForUsers(activeUsers, progressRows, assignments, cargos) {
+  const merged = mergeProgressRows(progressRows);
+  const progressMap = new Map();
+  merged.forEach((r) => {
+    progressMap.set(`${r.user_id}-${r.course_id}`, r);
+  });
+
+  const summary = [];
+  const adminRoles = new Set(['admin', 'administrador', 'superadmin']);
+
+  activeUsers.forEach((user) => {
+    const rolClean = normalizeRolForCargo(user.rol).toLowerCase();
+    if (adminRoles.has(rolClean)) return;
+
+    const cargoIds = new Set();
+    if (user.cargo_id != null && user.cargo_id !== '') {
+      cargoIds.add(Number(user.cargo_id));
+    }
+    const rolName = normalizeRolForCargo(user.rol);
+    const cn = String(user.cargo_nombre || '').trim().toLowerCase();
+
+    (cargos || []).forEach((c) => {
+      const name = String(c.nombre || '').trim();
+      if (rolName && (name === rolName || name.toLowerCase() === rolName.toLowerCase())) {
+        cargoIds.add(Number(c.id));
+      }
+      if (cn && name.toLowerCase() === cn) cargoIds.add(Number(c.id));
+    });
+
+    const courseIds = new Set();
+    (assignments || []).forEach((a) => {
+      if (cargoIds.has(Number(a.cargo_id))) courseIds.add(Number(a.course_id));
+    });
+    merged.forEach((r) => {
+      if (Number(r.user_id) === Number(user.id) && r.course_id != null) {
+        courseIds.add(Number(r.course_id));
+      }
+    });
+
+    let sinEmpezar = 0;
+    let enProgreso = 0;
+    let completados = 0;
+
+    courseIds.forEach((courseId) => {
+      const row = progressMap.get(`${user.id}-${courseId}`);
+      const estado = row ? classifyProgressRowForChart(row) : 'sinEmpezar';
+      if (estado === 'completados') completados += 1;
+      else if (estado === 'enProgreso') enProgreso += 1;
+      else sinEmpezar += 1;
+    });
+
+    if (courseIds.size > 0) {
+      summary.push({
+        userId: user.id,
+        nombre: user.nombre,
+        sinEmpezar,
+        enProgreso,
+        completados,
+        total: courseIds.size,
+      });
+    }
+  });
+
+  return summary;
+}
+
 // Obtener progreso de todos los usuarios (solo para administradores)
 app.get('/api/progress/all', verifyToken, async (req, res) => {
-  const userId = req.user.id;
   const userRol = req.user.rol;
   let connection;
 
@@ -2703,30 +2910,86 @@ app.get('/api/progress/all', verifyToken, async (req, res) => {
   try {
     connection = await createConnection();
 
+    const rolExpr = `REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(u.rol, ''), '["', ''), '"]', ''), '"', ''), '[', ''), ']', '')`;
+
+    // Todos los cursos del cargo del usuario; LEFT JOIN = progress_id NULL si no empezó
     const [rows] = await connection.execute(
       `SELECT 
+         u.id AS user_id,
          u.nombre AS nombre,
+         c.id AS course_id,
          c.title AS curso,
-         cp.course_id,
-         cp.video_completed,
+         cp.id AS progress_id,
+         COALESCE(cp.video_completed, 0) AS video_completed,
          cp.evaluation_score,
          cp.evaluation_total,
          cp.evaluation_status,
-         cp.attempts_used,
+         COALESCE(cp.attempts_used, 0) AS attempts_used,
          cp.updated_at
-       FROM course_progress cp
-       JOIN usuarios u ON cp.user_id = u.id
-       JOIN courses c ON cp.course_id = c.id
+       FROM usuarios u
+       INNER JOIN cargos cg ON (
+         (u.cargo_id IS NOT NULL AND cg.id = u.cargo_id)
+         OR TRIM(cg.nombre) = TRIM(${rolExpr})
+         OR LOWER(TRIM(cg.nombre)) = LOWER(TRIM(${rolExpr}))
+       )
+       INNER JOIN course_targets ct ON ct.cargo_id = cg.id
+       INNER JOIN courses c ON c.id = ct.course_id
+       LEFT JOIN course_progress cp ON cp.user_id = u.id AND cp.course_id = c.id
        WHERE u.activo = 1
-       ORDER BY cp.updated_at DESC`
+         AND LOWER(TRIM(${rolExpr})) NOT IN ('admin', 'administrador', 'superadmin')
+
+       UNION
+
+       SELECT 
+         u.id AS user_id,
+         u.nombre AS nombre,
+         c.id AS course_id,
+         c.title AS curso,
+         cp0.id AS progress_id,
+         COALESCE(cp0.video_completed, 0) AS video_completed,
+         cp0.evaluation_score,
+         cp0.evaluation_total,
+         cp0.evaluation_status,
+         COALESCE(cp0.attempts_used, 0) AS attempts_used,
+         cp0.updated_at
+       FROM course_progress cp0
+       INNER JOIN usuarios u ON u.id = cp0.user_id
+       INNER JOIN courses c ON c.id = cp0.course_id
+       WHERE u.activo = 1
+         AND LOWER(TRIM(${rolExpr})) NOT IN ('admin', 'administrador', 'superadmin')
+       ORDER BY nombre ASC, curso ASC`
+    );
+
+    const mergedRows = mergeProgressRows(rows);
+
+    const [assignments] = await connection.execute(
+      `SELECT ct.course_id, ct.cargo_id, c.title AS curso
+       FROM course_targets ct
+       INNER JOIN courses c ON c.id = ct.course_id`
+    );
+
+    const [activeUsers] = await connection.execute(
+      `SELECT u.id, u.nombre, u.rol, u.cargo_id, cg.nombre AS cargo_nombre
+       FROM usuarios u
+       LEFT JOIN cargos cg ON cg.id = u.cargo_id
+       WHERE u.activo = 1`
+    );
+
+    const [allCargos] = await connection.execute('SELECT id, nombre FROM cargos');
+
+    const chartSummary = buildChartSummaryForUsers(
+      activeUsers,
+      mergedRows,
+      assignments,
+      allCargos
     );
 
     await connection.end();
-    // Si no hay registros, devolver un array vacío (no 404)
-    return res.json({ success: true, progress: rows });
+    return res.json({ success: true, progress: mergedRows, assignments, chartSummary });
 
   } catch (error) {
     if (connection) await connection.end();
+    console.error('Error en /api/progress/all:', error);
     return res.status(500).json({ success: false, message: "Error al obtener el progreso general." });
   }
 });
