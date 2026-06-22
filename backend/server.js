@@ -2017,6 +2017,35 @@ app.post('/api/course-folders', verifyToken, async (req, res) => {
   }
 });
 
+app.delete('/api/course-folders/:id', verifyToken, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const connection = await createConnection();
+    const [userRows] = await connection.execute(
+      'SELECT rol_detallado, rol FROM usuarios WHERE id = ?',
+      [req.user.id]
+    );
+    const r = userRows[0];
+    const puedeBorrar = r && (
+      r.rol_detallado === 'SuperAdmin' || r.rol === 'SuperAdmin' ||
+      r.rol_detallado === 'Admin' || r.rol_detallado === 'Administrador' ||
+      r.rol === 'Admin' || r.rol === 'Administrador'
+    );
+    if (!puedeBorrar) {
+      await connection.end();
+      return res.status(403).json({ success: false, message: 'Sin permiso para eliminar carpetas' });
+    }
+
+    await connection.execute('DELETE FROM course_folders WHERE id = ?', [id]);
+    await connection.end();
+    res.json({ success: true, message: 'Carpeta eliminada exitosamente' });
+  } catch (error) {
+    console.error('DELETE /api/course-folders:', error);
+    res.status(500).json({ success: false, message: 'Error al eliminar carpeta' });
+  }
+});
+
+
 // RUTA: Crear curso con evaluación (almacenamiento en Cloudinary para videos MP4) + adjunto PDF/Word + carpeta
 app.post('/api/courses', verifyToken, courseCreationUploadMiddleware, async (req, res) => {
   try {
@@ -5234,6 +5263,39 @@ app.post('/api/aprobaciones/:id/rechazar', verifyToken, verifySuperAdmin, async 
     });
   }
 });
+
+// Endpoint para limpiar el historial de aprobaciones procesadas (SuperAdmin)
+app.delete('/api/aprobaciones/historial', verifyToken, verifySuperAdmin, async (req, res) => {
+  try {
+    const connection = await createConnection();
+    await connection.execute(
+      "DELETE FROM solicitudes_de_carga WHERE estado IN ('aprobada', 'rechazada')"
+    );
+    await connection.end();
+    res.json({ success: true, message: 'Historial de aprobaciones limpiado exitosamente' });
+  } catch (error) {
+    console.error('DELETE /api/aprobaciones/historial:', error);
+    res.status(500).json({ success: false, message: 'Error al limpiar el historial de aprobaciones' });
+  }
+});
+
+// Endpoint para eliminar una solicitud individual del historial (SuperAdmin)
+app.delete('/api/aprobaciones/:id', verifyToken, verifySuperAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const connection = await createConnection();
+    await connection.execute(
+      'DELETE FROM solicitudes_de_carga WHERE id = ?',
+      [id]
+    );
+    await connection.end();
+    res.json({ success: true, message: 'Solicitud eliminada del historial correctamente' });
+  } catch (error) {
+    console.error('DELETE /api/aprobaciones/:id:', error);
+    res.status(500).json({ success: false, message: 'Error al eliminar la solicitud del historial' });
+  }
+});
+
 
 // Middleware global para manejar errores (evitar 500)
 app.use((error, req, res, next) => {

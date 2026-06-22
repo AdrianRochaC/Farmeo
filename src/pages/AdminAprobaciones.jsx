@@ -303,6 +303,60 @@ const AdminAprobaciones = () => {
     }
   };
 
+  const handleLimpiarHistorial = async () => {
+    const confirmClear = window.confirm(
+      "¿Estás seguro de que deseas limpiar el historial de solicitudes procesadas (aprobadas y rechazadas)? Esto no eliminará las solicitudes que estén pendientes."
+    );
+    if (!confirmClear) return;
+
+    try {
+      const token = localStorage.getItem('authToken');
+      const response = await fetch(`${API_URL}/api/aprobaciones/historial`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+
+      if (response.ok) {
+        alert('✅ Historial de solicitudes procesadas limpiado correctamente');
+        fetchSolicitudes();
+      } else {
+        const errorData = await response.json().catch(() => ({}));
+        alert(`❌ Error: ${errorData.message || 'No se pudo limpiar el historial'}`);
+      }
+    } catch (error) {
+      alert('❌ Error de conexión');
+    }
+  };
+
+  const eliminarSolicitudHistorial = async (id) => {
+    const confirmDelete = window.confirm("¿Estás seguro de que deseas eliminar esta solicitud del historial?");
+    if (!confirmDelete) return;
+
+    try {
+      const token = localStorage.getItem('authToken');
+      const response = await fetch(`${API_URL}/api/aprobaciones/${id}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+
+      if (response.ok) {
+        alert('✅ Solicitud eliminada del historial');
+        fetchSolicitudes();
+      } else {
+        const errorData = await response.json().catch(() => ({}));
+        alert(`❌ Error: ${errorData.message || 'No se pudo eliminar la solicitud'}`);
+      }
+    } catch (error) {
+      alert('❌ Error de conexión');
+    }
+  };
+
+
+
   const aprobarSolicitud = async (id, comentario = '') => {
     try {
       const token = localStorage.getItem('authToken');
@@ -439,9 +493,32 @@ const AdminAprobaciones = () => {
 
   return (
     <div className="admin-aprobaciones-container">
-      <div className="admin-aprobaciones-header">
-        <h1>Panel de Aprobaciones</h1>
-        <p>Gestiona las solicitudes de carga de evidencias, cursos y documentos</p>
+      <div className="admin-aprobaciones-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px', marginBottom: '20px' }}>
+        <div>
+          <h1 style={{ margin: 0 }}>Panel de Aprobaciones</h1>
+          <p style={{ margin: '5px 0 0 0' }}>Gestiona las solicitudes de carga de evidencias, cursos y documentos</p>
+        </div>
+        <button
+          onClick={handleLimpiarHistorial}
+          style={{
+            padding: '10px 18px',
+            backgroundColor: '#ff3b30',
+            color: '#fff',
+            border: 'none',
+            borderRadius: '8px',
+            cursor: 'pointer',
+            fontWeight: 'bold',
+            fontSize: '0.9rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            transition: 'background-color 0.2s',
+          }}
+          onMouseOver={(e) => e.target.style.backgroundColor = '#e03027'}
+          onMouseOut={(e) => e.target.style.backgroundColor = '#ff3b30'}
+        >
+          🗑️ Limpiar Historial
+        </button>
       </div>
 
       <div className="filtros-container">
@@ -593,13 +670,36 @@ const AdminAprobaciones = () => {
                       {solicitud.aprobador_nombre || 'N/A'}
                     </p>
                     {solicitud.estado !== 'pendiente' && (
-                      <button
-                        className="btn-ver full-width-btn"
-                        onClick={() => openDetailModal(solicitud)}
-                        style={{ width: '100%', marginTop: '0.5rem' }}
-                      >
-                        <FaEye /> Ver Detalles
-                      </button>
+                      <div style={{ display: 'flex', gap: '8px', marginTop: '0.5rem' }}>
+                        <button
+                          className="btn-ver"
+                          onClick={() => openDetailModal(solicitud)}
+                          style={{ flex: 1 }}
+                        >
+                          <FaEye /> Ver Detalles
+                        </button>
+                        <button
+                          onClick={() => eliminarSolicitudHistorial(solicitud.id)}
+                          style={{
+                            padding: '8px 12px',
+                            backgroundColor: '#ff3b30',
+                            color: '#fff',
+                            border: 'none',
+                            borderRadius: '4px',
+                            cursor: 'pointer',
+                            fontWeight: 'bold',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transition: 'background-color 0.2s',
+                          }}
+                          onMouseOver={(e) => e.target.style.backgroundColor = '#e03027'}
+                          onMouseOut={(e) => e.target.style.backgroundColor = '#ff3b30'}
+                          title="Eliminar de historial"
+                        >
+                          🗑️
+                        </button>
+                      </div>
                     )}
                     {solicitud.comentario_aprobacion && (
                       <p className="comentario-aprobacion">

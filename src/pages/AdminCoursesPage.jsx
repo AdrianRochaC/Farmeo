@@ -93,6 +93,53 @@ const AdminCoursesPage = () => {
     }
   };
 
+  const handleDeleteFolder = async () => {
+    if (!selectedFolderId) return;
+    const folder = folders.find((f) => String(f.id) === selectedFolderId);
+    if (!folder) return;
+
+    // Contar cursos que pertenecen a esta carpeta
+    const count = courses.filter((c) => String(c.folderId || c.folder_id) === selectedFolderId).length;
+
+    let confirmMessage = `¿Estás seguro de que deseas eliminar la carpeta "${folder.nombre}"?`;
+    if (count > 0) {
+      confirmMessage = `La carpeta "${folder.nombre}" tiene ${count} curso(s) anclado(s). Si la borras, se moverán a "Sin carpeta". ¿Deseas continuar?`;
+    }
+
+    if (!window.confirm(confirmMessage)) return;
+
+    try {
+      const response = await fetch(`${API_URL_INTERNAL}/api/course-folders/${selectedFolderId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      if (data.success) {
+        setUploadSuccess("Carpeta eliminada");
+        setTimeout(() => setUploadSuccess(""), 2000);
+        setFolders((prev) => prev.filter((f) => String(f.id) !== selectedFolderId));
+        // Actualizar cursos locales
+        setCourses((prev) =>
+          prev.map((c) => {
+            const cFolderId = c.folderId || c.folder_id;
+            if (String(cFolderId) === selectedFolderId) {
+              return { ...c, folderId: null, folder_id: null, folderName: null };
+            }
+            return c;
+          })
+        );
+        setSelectedFolderId("");
+      } else {
+        setUploadError(data.message || "No se pudo eliminar la carpeta");
+        setTimeout(() => setUploadError(""), 5000);
+      }
+    } catch (err) {
+      setUploadError("Error al eliminar carpeta");
+      setTimeout(() => setUploadError(""), 5000);
+    }
+  };
+
+
   const handleAttachmentChange = (e) => {
     const file = e.target.files?.[0];
     if (!file) {
@@ -900,27 +947,49 @@ const AdminCoursesPage = () => {
             <p style={{ fontSize: "0.85rem", color: "rgba(255,255,255,0.6)", marginBottom: 10 }}>
               Organiza el curso en el listado (opcional).
             </p>
-            <select
-              value={selectedFolderId}
-              onChange={(e) => setSelectedFolderId(e.target.value)}
-              style={{
-                width: "100%",
-                maxWidth: 420,
-                padding: "10px 12px",
-                borderRadius: 8,
-                background: "#23243a",
-                color: "#fff",
-                border: "1px solid #333",
-                marginBottom: 12,
-              }}
-            >
-              <option value="">Sin carpeta</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.nombre}
-                </option>
-              ))}
-            </select>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 12, maxWidth: 420 }}>
+              <select
+                value={selectedFolderId}
+                onChange={(e) => setSelectedFolderId(e.target.value)}
+                style={{
+                  flex: 1,
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  background: "#23243a",
+                  color: "#fff",
+                  border: "1px solid #333",
+                }}
+              >
+                <option value="">Sin carpeta</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.nombre}
+                  </option>
+                ))}
+              </select>
+              {selectedFolderId && (
+                <button
+                  type="button"
+                  onClick={handleDeleteFolder}
+                  style={{
+                    padding: "10px 14px",
+                    borderRadius: 8,
+                    background: "#ff3b30",
+                    color: "#fff",
+                    border: "none",
+                    cursor: "pointer",
+                    fontWeight: "bold",
+                    fontSize: "0.9rem",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "4px"
+                  }}
+                  title="Eliminar carpeta seleccionada"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
               <input
                 type="text"
